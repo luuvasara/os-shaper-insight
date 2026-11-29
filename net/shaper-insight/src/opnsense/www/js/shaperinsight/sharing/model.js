@@ -142,6 +142,11 @@
     };
     SH.list = function (xs) { return xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1]; };
 
+    /* ------------------------------------------------------------------ steady layout */
+    /* the helpers moved to common.js in 2026.11.24b (the status page uses them too); the sharing code keeps
+       calling them by their old names */
+    ['steady', 'hold', 'release', 'set', 'fix', 'fixText', 'reserveWrap', 'reserveRows'].forEach(function (k) { SH[k] = SA[k]; });
+
     /* ------------------------------------------------------------------ colour slots */
     /* a host keeps its slot while it is in a pipe's coloured set; a host that comes back gets its old
        slot if it is free, else the lowest free one; colours never cycle (host simulation) */
@@ -232,7 +237,10 @@
         const th = SH.theme();
         const M = {d: d, now: d.now, window: d.window, step: d.step, shown: d.hosts_shown || 8,
             hostsSince: d.hosts_since || 0, hostsKeep: d.hosts_keep_s || 21600, store: d.hosts_store || {mode: 'top', top: 16, pipes: {}},
-            pipes: [], byId: {}, hostsOk: d.window <= (d.hosts_keep_s || 21600), hasAll: !!d.hosts_all};
+            pipes: [], byId: {}, hostsOk: d.window <= (d.hosts_keep_s || 21600), hasAll: !!d.hosts_all,
+            /* exact per-host CAKE counts (per-host variant of CAKE, 2026.11.25a); state 'absent' with upstream CAKE */
+            cakeHosts: d.cake_hosts || {state: 'absent', pipes: {}}};
+        SH.shown = M.shown;
         Object.keys(d.pipes || {}).sort(function (a, b) { return Number(a) - Number(b); }).forEach(function (n) {
             const p = d.pipes[n];
             const s = p.series || {};
@@ -250,7 +258,8 @@
                 tins: p.tins || [], tinBits: [], tinDrops: [], latestTins: p.latest_tins || [], bulk: p.bulk, aboveCap: p.above_cap || 0,
                 hosts: [], other: null, otherInfo: (d.hosts_other || {})[n] || {seen: 0, sending: 0}, na: null, offered: (d.hosts_offered || {})[n] || [],
                 method: (d.hosts_method || {})[n] || {},
-                all: null, store: (M.store.pipes || {})[n] || null};
+                all: null, store: (M.store.pipes || {})[n] || null,
+                exact: SH.exactOf(M.cakeHosts, n, N)};
             (P.tins || []).forEach(function (_, k) {
                 P.tinBits.push((p.tin_series || {})['t' + k + 'b'] || []);
                 P.tinDrops.push((p.tin_series || {})['t' + k + 'd'] || []);
@@ -297,6 +306,55 @@
             M.byId[n] = P;
         });
         return M;
+    };
+
+    /* the exact per-host CAKE counts of pipe n over the window, or null: present only with the per-host
+       variant of CAKE and once the sampler has counted at least one step for this pipe. Without them every
+       per-host drop wording stays as in earlier releases (CAKE counts per class there). */
+    SH.exactOf = function (ch, n, N) {
+        const e = ch && ch.pipes ? ch.pipes[n] : null;
+        if (!e || !(e.covered_s > 0) || !e.total) { return null; }
+        const series = {};
+        (e.series || []).forEach(function (x) { if (x[1].length === N) { series[x[0]] = {d: x[1], m: x[2]}; } });
+        return {hosts: e.hosts || [], total: e.total, earlier: e.earlier || {drops: 0, marks: 0}, rest: e.rest || {drops: 0, marks: 0},
+            covered: e.covered_s, series: series};
+    };
+    /* drops and marks per host over rows [a, b) (whole window: the exact totals; a period: the per-row series of
+       the hosts with the most drops, the rest as ''), busiest first: [{ip, d, m}] */
+    SH.exactOver = function (P, a, b) {
+        const E = P.exact;
+        if (!E) { return []; }
+        if (a <= 0 && b >= P.N) {
+            const out = E.hosts.filter(function (h) { return h.drops + h.marks > 0; }).map(function (h) { return {ip: h.addr, d: h.drops, m: h.marks}; });
+            const shownD = out.reduce(function (s, h) { return s + h.d; }, 0), shownM = out.reduce(function (s, h) { return s + h.m; }, 0);
+            const rd = E.total.drops - shownD, rm = E.total.marks - shownM;
+            if (rd + rm > 0) { out.push({ip: '', d: rd, m: rm, earlier: E.earlier.drops + E.earlier.marks > 0}); }
+            return out;
+        }
+        const out = [];
+        Object.keys(E.series).forEach(function (ip) {
+            const s = E.series[ip];
+            const d = sum(s.d, a, b) * P.step, m = sum(s.m, a, b) * P.step;
+            if (d + m >= 0.5) { out.push({ip: ip, d: d, m: m, earlier: ip === '' && E.earlier.drops + E.earlier.marks > 0}); }
+        });
+        out.sort(function (x, y) { return (x.ip === '') - (y.ip === '') || (y.d + y.m) - (x.d + x.m); });
+        return out;
+    };
+    /* "1,100 drops, 20 ECN marks" */
+    SH.dm = function (d, m) {
+        return [d >= 0.5 ? SH.num(d) + ' drop' + (Math.round(d) === 1 ? '' : 's') : '', m >= 0.5 ? SH.num(m) + ' ECN mark' + (Math.round(m) === 1 ? '' : 's') : '']
+            .filter(Boolean).join(', ') || '0 drops';
+    };
+    /* the exact per-host drops as one sentence: "living-room-tv 1,100, backup-nas 134 and others / earlier hosts 12" */
+    SH.exactSentence = function (P, a, b, k) {
+        const hs = SH.exactOver(P, a, b);
+        const named = hs.filter(function (h) { return h.ip !== ''; });
+        const top = named.slice(0, k || 3);
+        let restD = 0, restM = 0, earlier = false;
+        hs.forEach(function (h) { if (top.indexOf(h) < 0) { restD += h.d; restM += h.m; earlier = earlier || !!h.earlier; } });
+        const parts = top.map(function (h) { return '<bdi>' + SA.esc(SH.hostName(h.ip)) + '</bdi> ' + SA.esc(SH.dm(h.d, h.m)); });
+        if (restD + restM >= 0.5) { parts.push((earlier ? 'others / earlier hosts ' : 'other hosts ') + SA.esc(SH.dm(restD, restM))); }
+        return parts.length ? SH.list(parts) : '';
     };
 
     /* the hosts at row i, busiest first: every stored host when the page has them, else the coloured
@@ -365,13 +423,20 @@
             if (all > 0.05) {
                 out.drops = (useNow ? 'Drops now: ' : 'Drops in the shown window: ') + (bk >= 0 ? SH.pct(td[bk] / all) + ' in Bulk' : '') +
                     (hi.length ? (vv / all < 0.001 ? '; Voice and Video had none.' : '; Voice and Video ' + SH.pct(vv / all) + '.') : '.') +
-                    ' (CAKE counts drops per class, not per host.)';
+                    (P.exact ? '' : ' (CAKE counts drops per class, not per host.)');
                 out.dropsOk = bk >= 0 && td[bk] / all >= 0.8 && vv / all < 0.02;
             } else {
                 out.drops = 'No drops in the shown window.';
                 out.dropsOk = true;
             }
             out.lines.push(out.drops);
+        }
+        /* per host, exact (per-host variant of CAKE): who got the drops and marks in the window */
+        if (P.exact) {
+            const who = SH.exactSentence(P, 0, P.N, 3);
+            out.hostDrops = who ? 'Drops and ECN marks per host in the shown window (exact CAKE counts): ' + who + '.' :
+                'No host had drops or ECN marks in the shown window (exact CAKE counts per host).';
+            out.lines.push(out.hostDrops);
         }
         const limS = P.periods.reduce(function (s, x) { return s + (x[1] - x[0]) * P.step; }, 0);
         out.history = limS ? 'In the shown window: limited for ' + SH.dur(limS) + ' in ' + (P.periods.length === 1 ? 'one period: ' : P.periods.length + ' periods: ') +
@@ -473,7 +538,7 @@
             ' × 1500 / ' + (1500 + P.overhead) + '). The dashed line is that cap.' : 'Configured ' + SA.rate(P.bandwidth) + '. The dashed line is that rate.';
     };
     /* the pipe now as a big number and a bar that ends at the configured rate, with the cap marked */
-    SH.readout = function (P) {
+    SH.readout = function (P) {   /* the 2026.11.23b markup, kept for SA_STEADY = false */
         const i = P.iNow, tot = i >= 0 ? (P.bits[i] || 0) : 0;
         const range = P.bandwidth || P.cap || 1;
         return '<section class="sa-readout" aria-label="' + SA.esc(P.title) + ' now"><div class="sa-ro-head"><b>' + SA.esc(P.short) + '</b> ' +
@@ -483,6 +548,32 @@
             Math.min(100, tot / range * 100).toFixed(1) + '%"></i><b style="left:' + Math.min(100, P.cap / range * 100).toFixed(1) + '%"></b></div>' +
             '<p class="sa-meta">' + SH.pct(tot / (P.cap || 1)) + ' of the cap · ' + (P.drops ? SH.num(P.drops[i] || 0) + ' drops/s · ' : '') +
             'the bar ends at the configured ' + SA.esc(SA.rate(P.bandwidth)) + ', the mark is the cap</p></section>';
+    };
+    /* every pipe's readout in el: the frame is built once for the list of pipes, then only its parts change */
+    SH.readouts = function (el, M) {
+        if (!SH.steady) { el.innerHTML = M.pipes.map(SH.readout).join(''); return; }
+        const key = M.pipes.map(function (P) { return P.n; }).join(' ');
+        if (el._saKey !== key) {
+            el._saKey = key;
+            el.innerHTML = M.pipes.map(function (P) {
+                return '<section class="sa-readout" data-n="' + SA.esc(P.n) + '"><div class="sa-ro-head"></div><div class="sa-ro-big"></div>' +
+                    '<div class="sa-bullet" role="img"><i></i><b></b></div><p class="sa-meta"></p></section>';
+            }).join('');
+        }
+        M.pipes.forEach(function (P, k) {
+            const s = el.children[k];
+            const i = P.iNow, tot = i >= 0 ? (P.bits[i] || 0) : 0;
+            const range = P.bandwidth || P.cap || 1;
+            s.setAttribute('aria-label', P.title + ' now');
+            SH.fix(s.children[0], '<b>' + SA.esc(P.short) + '</b> ' + (P.busy ? SA.badge('warn', 'Limiting now') : SA.badge('ok', 'Not limiting')), [1, 2]);
+            SH.fix(s.children[1], SA.esc(SA.rate(tot)) + ' <small>of ' + SA.esc(SA.rate(P.cap)) + '</small>', [1, 2]);
+            const bar = s.children[2];
+            bar.setAttribute('aria-label', SA.rate(tot) + ' of ' + SA.rate(P.cap));
+            bar.firstChild.style.width = Math.min(100, tot / range * 100).toFixed(1) + '%';
+            bar.lastChild.style.left = Math.min(100, P.cap / range * 100).toFixed(1) + '%';
+            SH.fix(s.children[3], SH.pct(tot / (P.cap || 1)) + ' of the cap · ' + (P.drops ? SH.num(P.drops[i] || 0) + ' drops/s · ' : '') +
+                'the bar ends at the configured ' + SA.esc(SA.rate(P.bandwidth)) + ', the mark is the cap', [2, 3]);
+        });
     };
     /* the newest row as a list: coloured hosts, the rest, not attributed; bars are shares of the cap */
     SH.topList = function (M, P, n, range) {
@@ -509,6 +600,16 @@
             SH.num(P.otherInfo.seen + Math.max(0, hs.length - n)) + ' ' : '') + 'other hosts', otherV, th.other) : '') +
             (na > 0 ? li('<span class="sa-swatch sa-hatch" aria-hidden="true"></span>', 'not attributed', na, th.naInk) : '') + '</ul>';
     };
+
+    /* the top list into el: room for n coloured rows + "other hosts" + "not attributed" */
+    SH.putTopList = function (el, M, P, n, range) {
+        SH.reserveRows(el, n + 2);
+        SH.set(el, SH.topList(M, P, n, range));
+    };
+    /* a legend's worst case: "Hosts drawn" coloured hosts + other + not attributed + extra entries; each
+       entry is at most 18em wide (names end in "…", the full name is in the tooltip and the hosts table) */
+    SH.legendSlots = function (P, extra) { return Math.max(SH.shown || 8, P.hosts.length) + 2 + (extra || 0); };
+    SH.legendMax = function (el) { return 18 * (parseFloat(getComputedStyle(el).fontSize) || 14); };
 
     /* the HTML legend above a host chart: Chart.js drops entries that do not fit (host simulation) */
     SH.legend = function (M, P, opts) {
@@ -548,6 +649,44 @@
             {type: 'line', label: 'average wait (ms)', data: sl(P.delay || []), borderColor: SH.fg(), borderWidth: 1.5, pointRadius: 0, yAxisID: 'y1', borderDash: [2, 2]}
         ]}, options: o, plugins: [SH.limitPlugin(false)], sa: {P: P, r: r}});
         c.setAttribute('aria-label', P.title + ': drops and ECN marks per second, and the average wait in CAKE');
+        SH.exactList(el, P, r);
+    };
+
+    /* under the drops strip, with the per-host variant of CAKE only: who got the drops and marks, exact. Built once
+       with room for 5 hosts + the rest, so it keeps its height when hosts come and go; upstream CAKE: nothing added */
+    SH.exactList = function (el, P, r) {
+        let box = el.querySelector('.sa-exact');
+        if (!P.exact) {
+            if (box) { SH.set(box.querySelector('.sa-exact-l'), '<p class="sa-meta">Per-host counts are not available for this pipe now.</p>'); }
+            return;
+        }
+        if (!box) {
+            box = document.createElement('div');
+            box.className = 'sa-exact';
+            box.innerHTML = '<h4 class="sa-exact-h">Drops and ECN marks per host <span class="sa-meta">· exact CAKE counts</span></h4>' +
+                '<p class="sa-meta sa-exact-p"></p><div class="sa-exact-l"></div>';
+            el.appendChild(box);
+            SH.reserveRows(box.querySelector('.sa-exact-l'), 6);
+        }
+        const th = SH.theme();
+        const hs = SH.exactOver(P, r[0], r[1]);
+        const named = hs.filter(function (h) { return h.ip !== ''; }).slice(0, 5);
+        let rd = 0, rm = 0, earlier = false;
+        hs.forEach(function (h) { if (named.indexOf(h) < 0) { rd += h.d; rm += h.m; earlier = earlier || !!h.earlier; } });
+        const all = hs.reduce(function (s, h) { return s + h.d + h.m; }, 0);
+        const mx = Math.max.apply(null, hs.map(function (h) { return h.d + h.m; }).concat([1]));
+        const li = function (sw, name, d, m) {
+            return '<li>' + sw + '<span class="sa-tl-name">' + name + '</span><span class="sa-tl-num">' + SA.esc(SH.dm(d, m)) + '</span><span class="sa-tl-num">' +
+                (all ? SH.pct((d + m) / all) : '') + '</span><span class="sa-tl-bar" aria-hidden="true"><i style="width:' + ((d + m) / mx * 100).toFixed(1) +
+                '%;background:' + th.drop + '"></i></span></li>';
+        };
+        const cov = P.exact.covered < P.N * P.step * 0.9 ? ' Counted per host for the last ' + SH.dur(P.exact.covered) + ' of the window (since the counters started).' : '';
+        SH.fixText(box.querySelector('.sa-exact-p'), 'CAKE counts every drop and mark against the host it was for, so these are not estimates. “Earlier hosts” are counts whose host gave its CAKE slot to another one; they are kept, not lost.' + cov, [2, 4]);
+        SH.set(box.querySelector('.sa-exact-l'), all < 0.5 ? '<p class="sa-meta">No drops or ECN marks ' + (r[0] <= 0 && r[1] >= P.N ? 'in the shown window.' : 'in this period.') + '</p>' :
+            '<ul class="sa-toplist" aria-label="' + SA.esc(P.short + ': drops and ECN marks per host') + '">' + named.map(function (h) {
+                const col = SH.colour(P.n, h.ip);
+                return li(col ? SA.swatch(col) : '<span class="sa-swatch sa-sw-none" aria-hidden="true"></span>', SH.nameHtml(h.ip), h.d, h.m);
+            }).join('') + (rd + rm >= 0.5 ? li(SA.swatch(th.other), earlier ? 'others / earlier hosts' : 'other hosts', rd, rm) : '') + '</ul>');
     };
 
     /* the per-class part: stacked tin rates with the Bulk threshold, the newest step per class */
@@ -571,11 +710,11 @@
         if (bulk >= 0 && (P.diffserv === 1 || P.diffserv === 2) && P.cap) {
             sets.push(SH.capLine(r[1] - r[0], SH.mbit(P.cap / 16), 'Bulk threshold ' + SA.rate(P.cap / 16)));
         }
-        el.querySelector('.sa-tinleg').innerHTML = tins.map(function (name, k) { return '<li>' + SH.tinSwatch(k) + SA.esc(name) + '</li>'; }).join('') +
-            (bulk >= 0 ? '<li><span class="sa-swatch sa-sw-dash" aria-hidden="true"></span>Bulk threshold (1/16 of the cap)</li>' : '');
-        el.querySelector('.sa-tinlead').innerHTML = bi && bi.text ? SA.badge(bi.state === 'yielding' ? 'info' : bi.state === 'besteffort' ? 'warn' : 'ok',
+        SH.set(el.querySelector('.sa-tinleg'), tins.map(function (name, k) { return '<li>' + SH.tinSwatch(k) + SA.esc(name) + '</li>'; }).join('') +
+            (bulk >= 0 ? '<li><span class="sa-swatch sa-sw-dash" aria-hidden="true"></span>Bulk threshold (1/16 of the cap)</li>' : ''));
+        SH.fix(el.querySelector('.sa-tinlead'), bi && bi.text ? SA.badge(bi.state === 'yielding' ? 'info' : bi.state === 'besteffort' ? 'warn' : 'ok',
             bi.state === 'yielding' ? 'Yielding' : bi.state === 'free' ? 'Free line' : bi.state === 'idle' ? 'Idle' : bi.state === 'besteffort' ? 'Background has no effect here' : 'Background') + ' ' +
-            SA.esc(bi.text) + (bi.floor_text ? ' ' + SA.esc(bi.floor_text) : '') : '';
+            SA.esc(bi.text) + (bi.floor_text ? ' ' + SA.esc(bi.floor_text) : '') : '', [2, 4]);
         const c = el.querySelector('canvas');
         const o = SH.opts(SH.axes(P, 'Mbit/s', true, r));
         o.plugins.tooltip = {filter: function (it) { return it.raw > 0; }, itemSort: function (a, b) { return b.raw - a.raw; }};
@@ -591,7 +730,8 @@
         ], lt.length === tins.length ? tins.map(function (name, k) {
             const x = lt[k];
             return {colour: 'tin-' + k, name: name, rate: x[0] * 8 / 10, drops: x[1] / 10, marks: x[2] / 10, backlog: x[3]};
-        }) : [], {sort: ['rate', 'desc'], label: P.title + ': per class, newest 10 s', empty: 'No per-class reading yet: it appears after two samples.'});
+        }) : [], {sort: ['rate', 'desc'], label: P.title + ': per class, newest 10 s', empty: 'No per-class reading yet: it appears after two samples.',
+            reserve: SH.steady ? tins.length : 0});
     };
 
     /* ------------------------------------------------------------------ the hosts table (1.0.i, unchanged rules) */
@@ -664,8 +804,10 @@
             rows.push({colour: 'hatch', name: SA.chip('not-attributed', 'Not attributed'), sortName: '~~', ip: '', mac: '', vendor: '',
                 cls: '', rate: rest, share: total ? Math.round(1000 * rest / total) / 10 : null, find: '', how: ''});
         }
-        $('#' + box + '-open').text(flat ? 'Show the busiest only' : 'List every host')
-            .attr('aria-expanded', flat ? 'true' : 'false').toggle(flat || P.otherInfo.seen > 0);
+        const ob = $('#' + box + '-open').text(flat ? 'Show the busiest only' : 'List every host').attr('aria-expanded', flat ? 'true' : 'false');
+        /* steady: the button keeps its place when there is nothing to list (a hidden button that took no room
+           could wrap the line under the search at 390 px) */
+        if (SH.steady) { ob.css('visibility', flat || P.otherInfo.seen > 0 ? '' : 'hidden'); } else { ob.toggle(flat || P.otherInfo.seen > 0); }
         $('#' + box + '-qn').text(st.q ? rows.length + ' hosts match' : (flat && st.list ? st.list.total + ' hosts in the newest step' +
             (st.list.total > st.list.hosts.length ? ' (the busiest ' + st.list.hosts.length + ' listed; search to find the others)' : '') : ''));
         const cols = [{title: 'Name', field: 'name', type: 'html', swatch: true, sortField: 'sortName'},
@@ -676,10 +818,29 @@
             cols.push({title: 'Class (tin)', field: 'cls', type: 'html', wide: true});
         }
         cols.push({title: 'Rate through the pipe', field: 'rate', type: 'num', fmt: function (v) { return SA.rate(v); }},
-            {title: 'Share', field: 'share', type: 'num', fmt: function (v) { return v === null ? '–' : v + ' %'; }},
-            {title: 'How counted', field: 'how', type: 'html', wide: true});
+            {title: 'Share', field: 'share', type: 'num', fmt: function (v) { return v === null ? '–' : v + ' %'; }});
+        if (P.exact) {
+            /* per-host variant of CAKE: each host's exact drops + ECN marks over the shown window; the grouped row
+               gets the rest (other hosts, and earlier hosts whose CAKE slot went to another one) */
+            const ex = {};
+            P.exact.hosts.forEach(function (h) { ex[h.addr] = h.drops + h.marks; });
+            let named2 = 0;
+            rows.forEach(function (r) {
+                const key = r.ip || (r.sortName === 'this firewall' ? 'this firewall' : null);
+                if (key !== null && r.sortName !== '~' && r.sortName !== '~~') { r.dm = ex[key] || 0; named2 += r.dm; }
+            });
+            rows.forEach(function (r) {
+                if (r.sortName === '~') { r.dm = Math.max(0, P.exact.total.drops + P.exact.total.marks - named2); }
+                if (r.dm === undefined) { r.dm = null; }
+            });
+            /* wide: hidden on a phone like IP and MAC (a ninth column made the grid scroll sideways, and its scroll box is
+               focusable, which axe reports as aria-required-children); the list under the drops strip shows them there */
+            cols.push({title: 'CAKE drops + marks (window, exact)', field: 'dm', type: 'num', wide: true, fmt: function (v) { return v === null ? '–' : SH.num(v); }});
+        }
+        cols.push({title: 'How counted', field: 'how', type: 'html', wide: true});
+        /* room for the coloured hosts + other + not attributed; the full list fills its scroll box */
         const t = SA.table('#' + box + '-hosts', cols, rows, {sort: ['rate', 'desc'], label: P.title + ': hosts in the newest step',
-            scroll: true, empty: st.q ? 'No host matches the search.' : (flat && !st.list ? 'Loading the hosts of the newest step...' :
+            reserve: !SH.steady ? 0 : flat ? 100000 : Math.max(SH.shown || 8, P.hosts.length) + 2, scroll: true, empty: st.q ? 'No host matches the search.' : (flat && !st.list ? 'Loading the hosts of the newest step...' :
                 'No host traffic in the newest step (or the per-host view is paused, see the line at the top).')});
         /* a sort by another column than Rate lists every host (the grouped row cannot be ordered with them) */
         if (t && !t._saFlatHook) {
@@ -708,6 +869,7 @@
                 '<span class="sa-meta" id="' + box + '-qn" aria-live="polite"></span> ' +
                 '<button type="button" class="btn btn-default btn-xs sa-open" id="' + box + '-open" aria-expanded="false" aria-controls="' + box + '-hosts"></button></div>' +
                 '<div id="' + box + '-hosts"></div><p class="sa-meta sa-caption"></p>';
+            SH.hold(el.querySelector('.sa-find'));
             let timer = null;
             const q = document.getElementById(box + '-q');
             q.value = st.q;
@@ -719,10 +881,11 @@
         }
         st.P = P;
         drawTable(n, box);
-        el.querySelector('.sa-caption').textContent = 'Newest ' + P.step + ' s · the busiest ' + P.hosts.length +
+        SH.fixText(el.querySelector('.sa-caption'), 'Newest ' + P.step + ' s · the busiest ' + P.hosts.length +
             ' hosts of the shown window in colour, the rest grouped. “How counted”: exact = counted after CAKE, where the packet leaves the firewall; ' +
             'counted, checked / fair-share estimate / scaled = traffic with no LAN-side count (ex.: the firewall’s own downloads), checked against or fitted to what the pipe sent. ' +
-            'Point at a label for the reason; “How hosts are counted” above has the details.';
+            'Point at a label for the reason; “How hosts are counted” above has the details.', [3, 7]);
+        SH.hold(el);
     };
 
     /* ------------------------------------------------------------------ lazy loading */

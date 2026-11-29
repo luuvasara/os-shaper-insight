@@ -47,7 +47,9 @@
             const wd = d.watchdog || {};
             const st = d.hosts_store || {};
             const over = Object.keys(c.hosts_over || {});
-            $('#sa-sampler').html(run + ' ' + SA.esc((c.cpu_ms_per_sample !== undefined ?
+            /* 2026.11.23c: this line sits above everything and its numbers change every 10 s: a fixed number of
+               lines (2, 6 on a phone; more ends in "Show all"), so it never moves the graphs below */
+            SH.fix(document.getElementById('sa-sampler'), run + ' ' + SA.esc((c.cpu_ms_per_sample !== undefined ?
                 'Every 10 s, about ' + c.cpu_ms_per_sample + ' ms of CPU per sample (' + (c.cpu_ms_per_sample / 100).toFixed(2) + ' % of one core), ' +
                 SH.num(c.states) + ' pf states' + (c.hosts_every_s && c.hosts_every_s > 10 ? ' (hosts read every ' + c.hosts_every_s + ' s)' : '') + ', ' +
                 Math.round((c.rss_kb || 0) / 1024) + ' MB memory now (' + Math.round((c.rss_peak_kb || 0) / 1024) + ' MB peak), ' +
@@ -55,20 +57,23 @@
                 (st.mode === 'every' ? 'every host' : 'the busiest ' + (st.top || 16) + ' per sample') + ').' : '') +
                 (over.length ? ' Pipe ' + over.join(', ') + ' has more than ' + SH.num(st.ceiling || 2000) + ' hosts: it keeps the busiest ' + (st.top || 16) + ' and sums the rest.' : '') +
                 (c.hosts_paused ? ' Per-host view paused: ' + c.hosts_paused + ' (the pipe history goes on).' : '') +
-                (wd.count ? ' The watchdog found the sampler stopped and started it ' + wd.count + ' × (last ' + new Date(wd.last * 1000).toLocaleString() + ').' : '')));
+                (wd.count ? ' The watchdog found the sampler stopped and started it ' + wd.count + ' × (last ' + new Date(wd.last * 1000).toLocaleString() + ').' : '')), [2, 6]);
             $('#sa-toggle').text(d.enabled ? 'Switch the sampler off' : 'Switch the sampler on').data('on', d.enabled);
             $('#sa-shown').val(String(d.hosts_shown || 8));
+            const hn = document.getElementById('sa-hosts-note');
+            SH.hold(hn && hn.parentNode);
             $('#sa-hosts-note').text(d.window > d.hosts_keep_s ? 'Hosts are kept for 6 hours; this window shows the pipes and classes only.' :
                 (d.hosts_since ? 'Hosts recorded since ' + new Date(d.hosts_since * 1000).toLocaleString() + '.' : ''));
             const na = ['na-up', 'na-down'].filter(function (k) { return d.hosts && d.hosts[k] && d.hosts[k].length; });
-            $('#sa-na').html(na.length ? '<p class="sa-meta">Traffic not attributed to a pipe (the firewall itself on an interface without shaping, or IPv6 without NAT when several links are shaped): ' +
+            SH.set(document.getElementById('sa-na'), na.length ? '<p class="sa-meta">Traffic not attributed to a pipe (the firewall itself on an interface without shaping, or IPv6 without NAT when several links are shaped): ' +
                 na.map(function (k) {
                     return (k === 'na-up' ? 'upload' : 'download') + ': ' + d.hosts[k].map(function (h) { return SA.esc(SH.hostName(h[0])); }).join(', ');
                 }).join('; ') + '</p>' : '');
+            SH.hold(document.getElementById('sa-rec-body'));
         },
         failed: function (e) {
-            $('#sa-sampler').html(SA.badge('bad', 'Not available') + ' ' + SA.esc(e.message) +
-                ' <span class="sa-meta">This page needs the full Firewall: Shaper: Shaper Insight privilege: it lists local addresses with their traffic.</span>');
+            SH.fix(document.getElementById('sa-sampler'), SA.badge('bad', 'Not available') + ' ' + SA.esc(e.message) +
+                ' <span class="sa-meta">This page needs the full Firewall: Shaper: Shaper Insight privilege: it lists local addresses with their traffic.</span>', [2, 6]);
         }
     };
 
@@ -94,14 +99,21 @@
         }) || 'custom';
     }
     const NAMES = {full: 'Full', light: 'Light', custom: 'Custom'};
+    /* a share with enough digits to tell 0.2 % from 2 % (as sampler.py pct_txt): 0.0027 -> 0.27 %, 0.0164 -> 1.6 % */
+    function share(v) {
+        const p = v * 100;
+        return Number(p.toFixed(p >= 10 ? 0 : p >= 1 ? 1 : 2)) + ' %';
+    }
+    /* 2026.11.23b: CPU rows are shares of the whole machine; the limits come computed for this firewall
+       (its cores, its free RAM) from sampler.py ASSESS_LIMITS, with a short reason ("why") per row */
     const ROWS = {
         cores: ['CPU cores', function (v) { return SH.num(v); }],
         free_ram_mb: ['Available RAM', function (v) { return SH.num(v) + ' MB'; }],
-        hosts: ['Hosts on the busiest pipe now', function (v) { return SH.num(v); }],
+        cpu_share: ['Full’s CPU as a share of the whole machine (sampler + one open page)', share],
+        cpu_ms_per_sample: ['Sampler CPU per 10 s step (measured, one core)', function (v) { return SH.num(v) + ' ms'; }],
+        hosts: ['Hosts stored per sample at Full (all pipes, now)', function (v) { return SH.num(v); }],
         pf_states: ['pf states', function (v) { return SH.num(v); }],
-        cpu_ms_per_sample: ['Sampler CPU per 10 s step (measured)', function (v) { return v + ' ms'; }],
-        ring_mb: ['Host list (6 h) with every host, estimated', function (v) { return v + ' MB'; }],
-        ring_share_of_free: ['That list as a share of available RAM', function (v) { return SH.pct(v); }]
+        ring_mb: ['Host list (6 h) with every host, estimated', function (v) { return v + ' MB'; }]
     };
     function save(patch, msg) {
         $('#sa-rec-msg').text('Saving...');
@@ -146,26 +158,45 @@
             '<div class="sa-assess"><h3>Suggested for this firewall: ' + (sug ? NAMES[sug] : 'unknown') + '</h3>' +
             (A.rows ? '<p class="sa-meta">From cheap readings only (sysctl, the sampler’s own measurements, the newest host list); ' + SA.esc(A.model || 'CPU model unknown') + ', ' +
                 SH.num(A.ram_mb || 0) + ' MB RAM. ' + (sug === 'light' ? 'Light is suggested because of the rows marked “decided”.' : 'Every row is within the Full limits.') +
-                ' The limits are measured on a test firewall (docs/INSIGHT-LEVELS.md). Nothing changes until you click.</p>' +
+                ' CPU is judged as a share of all ' + SH.num(((A.rows.find(function (r) { return r.key === 'cores'; }) || {}).value) || 0) +
+                ' cores, so a large firewall is not held to a small one’s numbers; the costs behind the limits were measured on a 2-core test firewall (docs/INSIGHT-LEVELS.md). Nothing changes until you click.</p>' +
                 '<div id="sa-assess-tbl"></div>' +
                 (sug && lvl !== sug ? '<button type="button" class="btn btn-primary btn-sm" id="sa-apply-level" data-level="' + sug + '">Use ' + NAMES[sug] + ' (suggested)</button>' :
                     '<p class="sa-meta">' + (lvl === sug ? 'This firewall already uses the suggested level.' : '') + '</p>') :
                 '<p class="sa-meta">The assessment could not be read just now.</p>') + '</div>';
         if (A.rows) {
-            SA.table('#sa-assess-tbl', [
-                {title: 'Resource', field: 'name', sort: false},
-                {title: 'This firewall', field: 'value', sort: false},
-                {title: 'Full suggested', field: 'full', sort: false},
-                {title: 'Light suggested', field: 'light', sort: false},
-                {title: 'Decided the suggestion', field: 'decided', type: 'html', sort: false}
-            ], A.rows.map(function (r) {
+            const rows = A.rows.map(function (r) {
                 const def = ROWS[r.key] || [r.key, function (v) { return String(v); }];
                 const fmt = def[1];
                 const min = r.full_min !== null && r.full_min !== undefined;
-                return {name: def[0], value: r.value === null || r.value === undefined ? 'unknown' : fmt(r.value),
-                    full: min ? 'from ' + fmt(r.full_min) : 'up to ' + fmt(r.full_max), light: min ? 'below ' + fmt(r.full_min) : 'above ' + fmt(r.full_max),
-                    decided: r.light ? '<b>▲ yes</b>' : 'no'};
-            }), {label: 'This firewall against the Full and Light limits'});
+                const none = !min && (r.full_max === null || r.full_max === undefined);
+                return {title: def[0], why: r.why || '', value: r.value === null || r.value === undefined ? 'unknown' : fmt(r.value),
+                    full: r.info ? 'not a limit' : none ? 'unknown' : min ? 'from ' + fmt(r.full_min) : 'up to ' + fmt(r.full_max),
+                    light: r.info || none ? '–' : min ? 'below ' + fmt(r.full_min) : 'above ' + fmt(r.full_max),
+                    yes: !!r.light, info: !!r.info};
+            });
+            /* a phone has no room for five columns with a reason in the first (lab 2026-11-23: one word a line at
+               390 px), so there each row is a short paragraph: value, the two limits, the reason */
+            if (window.matchMedia && window.matchMedia('(max-width: 767px)').matches) {
+                document.getElementById('sa-assess-tbl').innerHTML = '<ul class="sa-assess-list" aria-label="This firewall against the Full and Light limits">' +
+                    rows.map(function (r) {
+                        return '<li' + (r.yes ? ' class="sa-decided"' : '') + '><b>' + SA.esc(r.title) + ': ' + SA.esc(r.value) + '</b>' +
+                            (r.yes ? ' <b>▲ decided the suggestion</b>' : '') + '<br>Full ' + SA.esc(r.full) + (r.info ? '' : ', Light ' + SA.esc(r.light)) +
+                            (r.why ? '<br><span class="sa-meta">' + SA.esc(r.why) + '</span>' : '') + '</li>';
+                    }).join('') + '</ul>';
+            } else {
+                SA.table('#sa-assess-tbl', [
+                    {title: 'Resource, and why this limit', field: 'name', type: 'html', sort: false, grow: 3},
+                    {title: 'This firewall', field: 'value', sort: false},
+                    {title: 'Full suggested', field: 'full', sort: false},
+                    {title: 'Light suggested', field: 'light', sort: false},
+                    {title: 'Decided the suggestion', field: 'decided', type: 'html', sort: false}
+                ], rows.map(function (r) {
+                    return {name: '<b>' + SA.esc(r.title) + '</b>' + (r.why ? '<br><span class="sa-meta">' + SA.esc(r.why) + '</span>' : ''),
+                        value: r.value, full: r.full, light: r.light,
+                        decided: r.yes ? '<b>▲ yes</b>' : r.info ? 'no (information)' : 'no'};
+                }), {label: 'This firewall against the Full and Light limits'});
+            }
         }
     }
     function loadSettings() {

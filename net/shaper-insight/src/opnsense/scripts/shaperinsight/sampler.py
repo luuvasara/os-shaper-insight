@@ -59,6 +59,7 @@ from lib import run, CACHE_DIR, CONFIG, IPFW, SYSCTL, CAKE_STATS, SHAPER_FIRST_R
 from lib.traffic import iter_states, parse_states, parse_ifconfig, pipe_map, Topology, HostCounter, by_pipe, \
     payload_cap, cake_overheads
 from lib.fairshare import estimate
+from lib import cakehosts
 
 STEP = 10
 RRD_DIR = '/var/db/rrd'
@@ -94,6 +95,9 @@ VERSION_FILE = '/usr/local/opnsense/version/shaper-insight'
 WATCHDOG = os.path.join(CACHE_DIR, 'watchdog.json')
 CAPS_KEEP = 20                  # cap changes remembered per pipe (review N13)
 PIPE_RE = re.compile(r'^[0-9]{1,5}$')
+# exact per-host CAKE counts (the per-host variant of CAKE, 2026.11.25a; lib/cakehosts.py): one line per 10 s
+# step while they are usable, only the hosts that sent, dropped or were marked; 6 h like the hosts ring
+CAKE_HOSTS = os.path.join(CACHE_DIR, 'cakehosts.jsonl')
 
 
 def enabled(tries=5):
@@ -300,14 +304,90 @@ class Quiet:
         self.last, self.count = None, 0
 
 
+def split_host_stats(text):
+    """ `sysctl -in host_stats stats` -> (host_stats value or None, the stats text). Upstream CAKE has no
+    host_stats: -i leaves it out and the text starts with a tin line ("sched ...") """
+    first, nl, rest = (text or '').partition('\n')
+    if first.strip().isdigit():
+        return first.strip(), rest
+    return None, text or ''
+
+
 def read_pipes():
     """ CAKE and ipfw counters, read back to back and stamped at the middle of those two reads
-    only: the pipe history does not wait for pf (review N12) """
+    only: the pipe history does not wait for pf (review N12). host_stats is read in the same sysctl run as
+    the statistics (no extra fork); the per-host lines it enables are kept in read_pipes.hosts """
     w0 = time.time()
-    cake = run([SYSCTL, '-n', CAKE_STATS])[1]
+    hs, text = split_host_stats(run([SYSCTL, '-in', cakehosts.HOST_STATS, CAKE_STATS])[1])
     rules = run([IPFW, 'show', '%d-%d' % (SHAPER_FIRST_RULE, SHAPER_LAST_RULE)])[1]
     w1 = time.time()
-    return (w0 + w1) / 2, w1 - w0, parse_cake_stats(cake), parse_ipfw(rules)['rules']
+    tins, host_lines = cakehosts.split_stats(text)
+    read_pipes.hosts = (hs, host_lines)
+    return (w0 + w1) / 2, w1 - w0, parse_cake_stats(tins), parse_ipfw(rules)['rules']
+
+
+read_pipes.hosts = (None, [])
+
+
+def cake_hosts_step(chd, ts, cake, dirs, own, state):
+    """ one step of the exact per-host CAKE counts: the deltas since the last read (checked against the
+    tins, lib/cakehosts.sched_delta) go to the CAKE_HOSTS ring. state (for the meta file) says what the
+    sampler saw: absent (upstream CAKE), off, unreadable (on but no host line), on, and how many reads
+    were taken as a new baseline """
+    hs, lines = read_pipes.hosts
+    tab = None
+    if hs is None:
+        state['state'] = 'absent'
+    elif hs != '1':
+        state['state'] = 'off'
+    else:
+        entries, unknown = cakehosts.parse_host_lines(lines)
+        state['unknown_lines'] = unknown
+        tab = cakehosts.table(entries, cake)
+        # no host line although a class counted packets since the last read: the lines are not readable
+        # (no right to them) or not in a known format; an idle line is no sign of either
+        before = chd.prev or {}
+        moved = any(s.get('tins') != (before.get(k) or {}).get('tins') for k, s in tab.items()) if before else False
+        state['state'] = 'on' if entries else ('unreadable' if unknown or moved else state.get('state', 'on')
+                                               if state.get('state') in ('on', 'unreadable') else 'on')
+    prev_ts = chd.prev_ts
+    deltas = chd.update(ts, tab)
+    state['resets'] = chd.resets
+    state['why'] = {str(k): v for k, v in chd.last_why.items()}
+    if not deltas:
+        return None
+    part, covered = cakehosts.record(deltas, dirs, own)
+    state['covered'] = covered
+    if not covered:
+        return None
+    rec = {'t': round(ts, 3), 'dt': round(ts - prev_ts, 3), 'c': covered, 'p': part}
+    append_cake(rec)
+    state.setdefault('since', rec['t'])
+    return rec
+
+
+def append_cake(record):
+    """ one line per step into the CAKE_HOSTS ring, cut back to HOSTS_KEEP lines (as append_hosts) """
+    line = json.dumps(record, separators=(',', ':')) + '\n'
+    fd = os.open(CAKE_HOSTS, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'a') as f:
+        f.write(line)
+        fresh = os.fstat(f.fileno()).st_size == len(line.encode())
+    append_cake.count = None if fresh else getattr(append_cake, 'count', None)
+    if append_cake.count is None:
+        with open(CAKE_HOSTS) as f:
+            append_cake.count = sum(1 for _ in f)
+    else:
+        append_cake.count += 1
+    if append_cake.count > HOSTS_KEEP * 5 // 4:
+        with open(CAKE_HOSTS) as f:
+            keep = f.readlines()[-HOSTS_KEEP:]
+        tmp = CAKE_HOSTS + '.tmp'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.writelines(keep)
+        os.rename(tmp, CAKE_HOSTS)
+        append_cake.count = len(keep)
 
 
 def state_count():
@@ -652,6 +732,8 @@ def sample_loop(rrd, hosts):
           'base': 1, 'all': True, 'over': {}}
     prio = {}
     last_pipes = None
+    chd = cakehosts.HostDeltas(STEP)
+    cdirs, cown, cstate = {}, set(), {'state': 'absent'}
     while True:
         tick0 = time.monotonic()
         ru0 = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -674,6 +756,7 @@ def sample_loop(rrd, hosts):
                         break
                 cfg, cfg_mtime = read_config(), mtime
                 pmap, topo = topology(cfg)
+                cdirs, cown = cakehosts.pipe_dirs(pmap), {str(a) for a in topo.own}
                 gs = general_settings()
                 pf['all'], pf['base'] = gs['store_all'], gs['every']
                 pf['every'] = max(pf['every'], pf['base'])
@@ -690,6 +773,10 @@ def sample_loop(rrd, hosts):
                 if len(c['tins']) > 1 and rrd.ensure(rrd_path(n, True), len(c['tins'])):
                     vals = ':'.join('%d:%d' % (b, d) for b, d in c['tins'])
                     rrd.cmd(['update', rrd_path(n, True), '%.3f:%s' % (ts, vals)])
+            # 1b. exact per-host CAKE counts (per-host variant only; upstream: nothing happens here)
+            c0 = time.process_time()
+            cake_hosts_step(chd, ts, cake, cdirs, cown, cstate)
+            cstate['cpu_ms'] = round((time.process_time() - c0) * 1000, 2)
             # 2. the hosts: every pf['every'] steps, while pf is quick and the state table is not huge
             if ticks % pf['every'] == 0:
                 pts, pf_s, text, n_states, why = read_states()
@@ -751,7 +838,8 @@ def sample_loop(rrd, hosts):
                     meta_pipes = pipes_meta(cfg, pmap, counters)
                     note_caps(caps, meta_pipes, time.time())
                 rss = current_rss_kb() if ticks % 6 == 0 or ticks == 1 else None
-                write_meta(started, meta_pipes, cpu, read_s, pf, rrd, time.monotonic() - tick0, rss, tin_now, ts)
+                write_meta(started, meta_pipes, cpu, read_s, pf, rrd, time.monotonic() - tick0, rss, tin_now, ts,
+                           cstate)
                 if rss and rss > RSS_GIVE_BACK_KB and pf['states'] < RSS_CALM_STATES:
                     # Python keeps freed memory; after a state flood has passed, start afresh in the
                     # same process (daemon(8) keeps its child; one per-host interval is lost)
@@ -765,7 +853,7 @@ def sample_loop(rrd, hosts):
         time.sleep(max(1.0, STEP - (time.time() % STEP)))
 
 
-def write_meta(started, pipes, cpu, read_s, pf, rrd, tick_s, rss=None, tin_now=None, ts=None):
+def write_meta(started, pipes, cpu, read_s, pf, rrd, tick_s, rss=None, tin_now=None, ts=None, cake_hosts=None):
     size = 0
     for n in pipes:
         for p in (rrd_path(n), rrd_path(n, True)):
@@ -783,7 +871,7 @@ def write_meta(started, pipes, cpu, read_s, pf, rrd, tick_s, rss=None, tin_now=N
                 rss = json.load(f).get('cost', {}).get('rss_kb')
         except (OSError, ValueError):
             rss = None
-    meta = {'started': started, 'written': time.time(), 'step': STEP, 'pipes': pipes,
+    meta = {'started': started, 'written': time.time(), 'step': STEP, 'pipes': pipes, 'cake_hosts': cake_hosts or {},
             'latest': {'t': ts, 'step': STEP, 'pipes': tin_now or {}},
             'cost': {'cpu_ms_per_sample': round(1000 * sum(cpu) / max(1, len(cpu)), 1),
                      'read_ms': round(read_s * 1000, 1), 'tick_ms': round(tick_s * 1000, 1),
@@ -1139,6 +1227,35 @@ def delta(full, since):
     out['hosts_offered'] = {p: cut_rows(a, k) for p, a in (full.get('hosts_offered') or {}).items()}
     if 'hosts_all' in full:
         out['hosts_all'] = {p: [[h, cut_rows(a, k)] for h, a in v] for p, v in full['hosts_all'].items()}
+    if full.get('cake_hosts', {}).get('pipes'):
+        # whole-window totals stay; the per-row drop/mark series share the pipes' grid
+        ch = dict(full['cake_hosts'], pipes={})
+        for p, e in full['cake_hosts']['pipes'].items():
+            e = dict(e)
+            if 'series' in e:
+                e['series'] = [[h, cut_rows(d, k), cut_rows(m, k)] for h, d, m in e['series']]
+            ch['pipes'][p] = e
+        out['cake_hosts'] = ch
+    return out
+
+
+def cake_hosts_window(window, end, row0=None, step=None, n=0, meta=None):
+    """ the exact per-host CAKE counts over (end - window, end] from the CAKE_HOSTS ring, and what the
+    sampler says about them now (state). Empty pipes: upstream CAKE, counters off, or nothing recorded """
+    st = (meta or {}).get('cake_hosts') or {}
+    out = {'state': st.get('state', 'absent'), 'resets': st.get('resets', 0), 'why': st.get('why') or {},
+           'keep_s': HOSTS_KEEP * STEP, 'window': window, 'pipes': {}}
+    if window > HOSTS_KEEP * STEP:
+        out['note'] = 'Per-host counts are kept for 6 hours; this window is longer.'
+        return out
+    try:
+        with open(CAKE_HOSTS) as f:
+            lines = f.readlines()
+    except OSError:
+        return out
+    # with rows: exactly the span the rows cover ((row0 - step, end]), so the totals match the pipe's own sums
+    start = row0 - step if row0 is not None and step else end - window
+    out['pipes'] = cakehosts.aggregate(lines, start, end, row0, step, n)
     return out
 
 
@@ -1202,7 +1319,32 @@ def history(window, since=None, every=False):
                             'ceiling': HOSTS_CEILING, 'pipes': host_series.store}}
     if every:
         full['hosts_all'] = host_series.all
+    # exact per-host CAKE counts (per-host variant of CAKE): state 'absent' and no pipes with upstream CAKE,
+    # so the pages fall back to the per-class wording of earlier releases
+    ref = next(iter(pipes.values()), None)
+    if ref:
+        full['cake_hosts'] = cake_hosts_window(window, ref['start'] + (len(ref['series']['bytes']) - 1) * ref['step'],
+                                               ref['start'], ref['step'], len(ref['series']['bytes']), meta)
+    else:
+        full['cake_hosts'] = cake_hosts_window(window, now, meta=meta)
     return delta(full, since) if since is not None else full
+
+
+def cake_hosts_listing(seconds):
+    """ `sampler.py cakehosts SECONDS`: the exact per-host CAKE counts of the last SECONDS, per pipe (for a
+    check from the API: /api/shaperinsight/sampler/cakehosts/SECONDS); full privilege, like the history """
+    seconds = max(10, min(int(seconds), HOSTS_KEEP * STEP))
+    try:
+        with open(META) as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        meta = {}
+    now = time.time()
+    out = cake_hosts_window(seconds, now, meta=meta)
+    for e in out['pipes'].values():
+        e.pop('series', None)
+    out.update(status='ok', now=now, since=now - seconds)
+    return out
 
 
 # ------------------------------------------------------------------ process control
@@ -1330,7 +1472,7 @@ def status():
         meta = {}
     st = run_state()
     return {'status': 'ok', 'enabled': enabled(), 'running': st == 'running', 'state': st, 'step': STEP,
-            'watchdog': watchdog_info(),
+            'watchdog': watchdog_info(), 'cake_hosts': meta.get('cake_hosts', {}),
             'cost': meta.get('cost', {}), 'started': meta.get('started'), 'written': meta.get('written'),
             'rrd_dir': RRD_DIR, 'hosts_keep_s': HOSTS_KEEP * STEP,
             'archives': [{'step_s': s * STEP, 'rows': r, 'span_s': s * STEP * r} for s, r in RRA]}
@@ -1341,20 +1483,39 @@ def status():
 # The one place the Full/Light thresholds live: assess() returns them with the box's values and the
 # settings card on the sharing page prints both, so the page and the docs cannot disagree. How each was
 # derived: docs/INSIGHT-LEVELS.md (lab VM measurements and the host simulation in TESTING.md).
+# 2026.11.23b: CPU is judged as a share of the whole machine (all cores), not in ms of one core, so a
+# 12-core box is not held to a 2-core lab VM's numbers. Rows with 'full_min'/'full_max' have a fixed
+# limit; 'machine_share', 'step_share' and 'free_share' are turned into a limit for this box by assess().
 ASSESS_LIMITS = {
     'cores': {'full_min': 2, 'unit': 'cores'},                 # below: Light (judgement: one core also forwards)
     'free_ram_mb': {'full_min': 512, 'unit': 'MB'},            # available RAM below this: Light (judgement)
-    'hosts': {'full_max': 100, 'unit': 'hosts'},               # busiest pipe now; one page poll ~250 ms at 100
-    'pf_states': {'full_max': 3000, 'unit': 'states'},         # ~100 ms per pf read (16 ms + 0.027 ms a state, 1.0.k)
-    'cpu_ms_per_sample': {'full_max': 100, 'unit': 'ms'},      # 1 % of one core at a 10 s step
-    'ring_mb': {'full_max': 10, 'unit': 'MB'},                 # the 6 h list in RAM at 100 hosts on 2 pipes: 9.3 MB
-    'ring_share_of_free': {'full_max': 0.05, 'unit': ''},      # that list as a share of available RAM
+    'cpu_share': {'machine_share': 0.01, 'unit': 'share'},     # Full's CPU (sampler + one open page) <= 1 % of all cores
+    'cpu_ms_per_sample': {'step_share': 0.5, 'unit': 'ms'},    # one sample < half the 10 s step on one core
+    'hosts': {'machine_share': 0.01, 'unit': 'hosts'},         # one open page's poll alone <= 1 % of all cores
+    'pf_states': {'info': True, 'unit': 'states'},             # an input to the sampler's CPU, not a limit itself
+    'ring_mb': {'free_share': 0.05, 'unit': 'MB'},             # the 6 h host list (RAM) <= 5 % of available RAM
 }
+# One page poll (1 h window) with every host stored, CPU on the lab VM: 84 ms at 16 hosts a pipe, 235 ms at
+# 100, 1,812 ms at 1,000, 3,656 ms at 2,000, two pipes each (lab VM, docs/INSIGHT-LEVELS.md).
+# A line through them: 60 ms + 0.9 ms per stored host (all pipes): 240 / 1,860 / 3,660 ms.
+POLL_MS_BASE = 60
+POLL_MS_PER_HOST = 0.9
 RING_BYTES_PER_HOST = 24        # measured 21.3-24.2 B per IPv4 entry (lab VM, docs/INSIGHT-LEVELS.md);
                                 # 24 leaves room for longer addresses
 # the two presets; "Custom" is any other mix (the page derives the level, nothing stores it)
 LEVELS = {'full': {'store_all_hosts': '1', 'hosts_interval': '10', 'poll_seconds': '10'},
           'light': {'store_all_hosts': '0', 'hosts_interval': '30', 'poll_seconds': '30'}}
+
+
+def num_txt(x):
+    """ 92.4 -> '92.4', 136.5 -> '137' (half up, as the page), 1200.0 -> '1,200', 0.9 -> '0.9' """
+    return '{:,}'.format(int(x + 0.5)) if x >= 100 or float(x).is_integer() else ('%.1f' % x)
+
+
+def pct_txt(share):
+    """ a share as a percent with enough digits to tell 0.2 % from 2 %: 0.0204 -> '2.0', 0.0017 -> '0.17' """
+    p = share * 100
+    return '%d' % round(p) if p >= 10 else '%.1f' % p if p >= 1 else '%.2f' % p
 
 
 def sysctl_values(names):
@@ -1391,20 +1552,93 @@ def assess():
     every = max(1, int(cost.get('hosts_base_s', STEP)) // STEP)
     ring_mb = round(stored * RING_BYTES_PER_HOST * HOSTS_KEEP / every / 1e6, 1)
     free_mb = round(free * page / 1048576) if free else None
-    facts = {'cores': num('hw.ncpu'), 'free_ram_mb': free_mb, 'hosts': busiest,
-             'pf_states': cost.get('states'), 'cpu_ms_per_sample': cost.get('cpu_ms_per_sample'),
-             'ring_mb': ring_mb, 'ring_share_of_free': round(ring_mb / free_mb, 3) if free_mb else None}
+    cores = num('hw.ncpu')
+    cores = cores if cores and cores > 0 else None
+    step_ms = STEP * 1000
+    # the sampler's CPU at Full: on Light (hosts read every 30 s) the measured mean holds a third of the
+    # pf reads, so the missing ones are added back; a read the sampler slows down by itself stays slowed
+    cpu_ms = cost.get('cpu_ms_per_sample')
+    sampler_ms, estimated = cpu_ms, False
+    if cpu_ms is not None:
+        pf_ms = float(cost.get('pf_read_ms') or 0) + float(cost.get('pf_parse_ms') or 0)
+        now_every = max(1, int(cost.get('hosts_every_s', STEP)) // STEP)
+        full_every = max(1, min(6, int(float(cost.get('pf_parse_ms') or 0) // PF_BUDGET_MS) + 1))
+        if now_every > full_every and pf_ms > 0:
+            sampler_ms, estimated = round(cpu_ms + pf_ms * (1.0 / full_every - 1.0 / now_every), 1), True
+    poll_ms = round(POLL_MS_BASE + POLL_MS_PER_HOST * stored, 1)
+    facts = {'cores': cores, 'free_ram_mb': free_mb, 'hosts': stored, 'pf_states': cost.get('states'),
+             'cpu_ms_per_sample': cpu_ms, 'ring_mb': ring_mb,
+             'cpu_share': round((sampler_ms + poll_ms) / (step_ms * cores), 5)
+             if cores and sampler_ms is not None else None}
+
+    def limit(k, lim):
+        """ the row's Full limit on this box: fixed, or computed from its cores / free RAM """
+        if 'full_min' in lim or 'full_max' in lim:
+            return lim.get('full_min'), lim.get('full_max')
+        if 'step_share' in lim:
+            return None, round(lim['step_share'] * step_ms)
+        if 'free_share' in lim:
+            return None, round(lim['free_share'] * free_mb, 1) if free_mb else None
+        if k == 'hosts':
+            return None, (max(0, int((lim['machine_share'] * step_ms * cores - POLL_MS_BASE) / POLL_MS_PER_HOST))
+                          if cores else None)
+        if 'machine_share' in lim:
+            return None, lim['machine_share']
+        return None, None
+
+    def why(k, lim):
+        """ a short, plain reason for the row's limit, with this box's numbers (the card prints it) """
+        c = cores or 0
+        if k == 'cores':
+            return 'Judgement: on one core the history reads compete with forwarding.'
+        if k == 'free_ram_mb':
+            return 'Judgement: below 512 MB, every MB the host list takes in /var/run counts.'
+        if k == 'cpu_share':
+            if not c or sampler_ms is None:
+                return 'Not measured yet: the sampler writes its CPU per sample after its first minute.'
+            return ('The sampler (%s ms per 10 s step, %s) plus one open page refreshing every 10 s (about %s ms '
+                    'for %s hosts), over %d core%s × 10 s. The budget is 1 %% of the whole machine: %s ms per '
+                    '10 s here. Ex.: on one core that is 100 ms, the fixed limit before 2026.11.23b.'
+                    % (num_txt(sampler_ms), 'estimated for Full' if estimated else 'measured', num_txt(poll_ms),
+                       '{:,}'.format(stored), c, '' if c == 1 else 's', '{:,}'.format(int(lim['machine_share'] * step_ms * c))))
+        if k == 'cpu_ms_per_sample':
+            share = ''
+            if cpu_ms is not None and c:
+                share = ' Now: %s %% of one core = %s %% of %d core%s.' % (
+                    pct_txt(cpu_ms / step_ms), pct_txt(cpu_ms / step_ms / c), c, '' if c == 1 else 's')
+            return ('The sampler runs on one core: a sample longer than half of its 10 s step could delay the '
+                    'next one.' + share)
+        if k == 'hosts':
+            return ('One open page refresh with every host stored costs about %d ms + %s ms a host (lab VM). '
+                    'Up to the limit, that alone stays within 1 %% of %d core%s. Each further open page adds '
+                    'as much.' % (POLL_MS_BASE, num_txt(POLL_MS_PER_HOST), c, '' if c == 1 else 's')
+                    if c else 'Needs the core count.')
+        if k == 'pf_states':
+            return ('Information, not a limit: each read of the state table costs about 16 ms + 0.027 ms a '
+                    'state (lab VM). That cost is inside the sampler CPU above, so the states count there.')
+        if k == 'ring_mb':
+            return ('5 %% of the %s MB of available RAM: a convenience must not take a noticeable share of it. '
+                    'Estimate: hosts × %d B × %s lines (6 h).' % ('{:,}'.format(free_mb or 0), RING_BYTES_PER_HOST,
+                                                                  '{:,}'.format(HOSTS_KEEP))
+                    if free_mb else 'Needs the available RAM.')
+        return ''
     rows = []
     for k, lim in ASSESS_LIMITS.items():
         v = facts.get(k)
-        light = None if v is None else (v < lim['full_min'] if 'full_min' in lim else v > lim['full_max'])
-        rows.append({'key': k, 'value': v, 'unit': lim['unit'], 'full_min': lim.get('full_min'),
-                     'full_max': lim.get('full_max'), 'light': light})
+        full_min, full_max = limit(k, lim)
+        if lim.get('info') or v is None or (full_min is None and full_max is None):
+            light = None
+        else:
+            light = v < full_min if full_min is not None else v > full_max
+        rows.append({'key': k, 'value': v, 'unit': lim['unit'], 'full_min': full_min, 'full_max': full_max,
+                     'light': light, 'info': bool(lim.get('info')), 'why': why(k, lim)})
     decided = [r['key'] for r in rows if r['light']]
     return {'status': 'ok', 'suggest': 'light' if decided else 'full', 'decided': decided, 'rows': rows,
+            'cpu': {'sampler_ms': sampler_ms, 'sampler_estimated': estimated, 'poll_ms': poll_ms,
+                    'step_ms': step_ms},
             'model': sc.get('hw.model', ''), 'ram_mb': round((num('hw.physmem') or 0) / 1048576),
             'ring_bytes_now': cost.get('ring_bytes'), 'hosts_mode': cost.get('hosts_mode'),
-            'hosts_over': cost.get('hosts_over') or {}, 'pipes_hosts': per_pipe, 'levels': LEVELS,
+            'hosts_over': cost.get('hosts_over') or {}, 'pipes_hosts': per_pipe, 'busiest_pipe_hosts': busiest, 'levels': LEVELS,
             'bytes_per_host': RING_BYTES_PER_HOST, 'ring_lines': HOSTS_KEEP, 'ceiling': HOSTS_CEILING}
 
 
@@ -1434,6 +1668,8 @@ if __name__ == '__main__':
             since = sys.argv[3] if len(sys.argv) > 3 and re.fullmatch(r'[0-9]{1,12}(\.[0-9]{1,6})?', sys.argv[3]) else None
             result = history(sys.argv[2] if len(sys.argv) > 2 and sys.argv[2].isdigit() else 3600, since,
                              len(sys.argv) > 4 and sys.argv[4] == '1')
+        elif cmd == 'cakehosts':
+            result = cake_hosts_listing(sys.argv[2] if len(sys.argv) > 2 and sys.argv[2].isdigit() else 300)
         elif cmd == 'newest':
             a = (sys.argv[2:] + ['', '', '', '', ''])[:5]
             result = newest(a[0] if a[0].isdigit() else '', a[1] if re.fullmatch(r'[0-9A-Fa-f:.]{1,64}', a[1]) else '',

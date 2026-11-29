@@ -88,6 +88,16 @@ class HealthTest(unittest.TestCase):
         self.assertEqual({c['id']: c for c in run_checks(SNAP, ['wan'], {'status': 'ok', 'rules': 3,
                                                                         'command': 'load'}, True)}['S9']['level'], 'ok')
 
+    def test_s10_light_suggestion_names_rows_in_plain_words(self):
+        samp = {'enabled': True, 'state': 'running', 'cost': {'hosts_mode': 'every'},
+                'assess': {'suggest': 'light', 'decided': ['cpu_share']}}
+        s10 = {c['id']: c for c in run_checks(SNAP, ['wan'], sampler=samp)}['S10']
+        text = ' '.join(i['text'] for i in s10['items'])
+        self.assertIn('(CPU share of the whole machine); Light is suggested', text)
+        samp['assess']['suggest'] = 'full'
+        s10 = {c['id']: c for c in run_checks(SNAP, ['wan'], sampler=samp)}['S10']
+        self.assertNotIn('Light is suggested', ' '.join(i['text'] for i in s10['items']))
+
     def test_s1_weight_under_cake_uses_kernel_type(self):
         self.assertEqual(self.c['S1']['level'], 'warn')
         self.assertIn('CAKE', self.text('S1'))

@@ -123,8 +123,13 @@ $(document).ready(function () {
                     '(diffserv4), so marks would change nothing yet. Run <a href="/ui/shaperinsight/wizard">setup</a> again: ' +
                     'with priorities saved, its plan switches the CAKE pipes to diffserv4.</div>';
             } else {
+                /* what is loaded (rules 2000-2009 clear the marks), not only what is saved */
+                const loaded = (d.rules || []).length > 0;
+                const cleared = (d.rules || []).some(function (r) { return r.number >= 2000 && r.number <= 2009; });
                 html += '<p>Marked on: <b>' + d.links.map(esc).join(', ') + '</b>. The marks only choose a class inside the ' +
-                    'same shared pipe: no extra pipe, nothing reserved.</p>';
+                    'same shared pipe: no extra pipe, nothing reserved.' + (loaded ? ' Incoming marks from the internet: <b>' +
+                    (cleared ? 'cleared' : 'kept') + '</b>' + (cleared === !!d.trust_incoming ?
+                        ' (the saved setting differs: press Apply to load it)' : '') + '.' : '') + '</p>';
             }
             /* the table node stays across refreshes, so SA.table keeps the sort */
             $('#sa-prio-head').html(html);
@@ -157,6 +162,27 @@ $(document).ready(function () {
         });
     }
     loadStatus();
+
+    /* marks from the internet: cleared (default) or kept; saved now, loaded by Apply */
+    SA.get('/api/shaperinsight/settings/get').then(function (r) {
+        const g = (r.shaperinsight || {}).general || {};
+        $('#sa-trust-dscp').prop('checked', g.trust_incoming_dscp === '1').prop('disabled', false);
+    }).catch(function () {
+        $('#sa-trust-error').text('The setting could not be read, so it cannot be changed right now.').show();
+    });
+    $('#sa-trust-dscp').on('change', function () {
+        const box = $(this);
+        $('#sa-trust-error').hide();
+        ajaxCall('/api/shaperinsight/settings/set', {shaperinsight: {general: {trust_incoming_dscp: box.is(':checked') ? '1' : '0'}}}, function (r) {
+            if (r && r.result === 'saved') {
+                $('#sa-trust-hint').show();
+                loadStatus();      /* the head line now says the saved setting differs */
+            } else {
+                box.prop('checked', !box.is(':checked'));
+                $('#sa-trust-error').text('Not saved: ' + Object.values((r && r.validations) || {}).join(' ')).show();
+            }
+        });
+    });
     // after Apply: show what loaded, including a failure
     $(document).ajaxComplete(function (ev, xhr, opts) {
         if (opts.url && opts.url.indexOf('/api/shaperinsight/priorities/apply') === 0) { loadStatus(); }
@@ -195,6 +221,21 @@ $(document).ready(function () {
     <details><summary>Aliases (host and network)</summary>
     <div id="sa-aliases"></div>
     </details>
+</div>
+<div class="content-box sa-intro">
+    <h2 class="sa-h">Marks from the internet</h2>
+    <p>While a priority is enabled, the DSCP mark on <b>every packet arriving from the internet</b> is cleared
+    on the marked links, not only on the traffic of your chosen devices. Then only the priorities above choose a
+    class for incoming traffic. Without this, any remote sender could mark its packets as Voice and get ahead of
+    your devices, and a provider that marks all traffic CS1 would push ordinary downloads into Background.
+    Marks your own devices set on outgoing traffic are kept.</p>
+    <p><label><input type="checkbox" id="sa-trust-dscp" disabled>
+    Keep incoming marks (do not clear them)</label></p>
+    <p class="sa-note">Tick this only if your provider's marks are worth keeping (ex. a VoIP provider that marks its
+    calls EF, on a line whose provider does not re-mark traffic). Remote senders then choose the class of any
+    incoming traffic your priorities do not mark. Press Apply below after changing it.</p>
+    <p class="sa-note" id="sa-trust-hint" style="display:none" role="status">Saved. Press Apply below to load it.</p>
+    <p class="text-danger" id="sa-trust-error" style="display:none" role="alert"></p>
 </div>
 <div class="content-box sa-intro">
     <h2 class="sa-h">Now loaded</h2>

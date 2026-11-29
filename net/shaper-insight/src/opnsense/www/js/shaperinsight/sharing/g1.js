@@ -115,10 +115,13 @@
                 }
                 if (P.cap) { sets.push(SH.capLine(n, P.capRows.slice(r[0], r[1]).map(SH.mbit), 'cap ' + SA.rate(P.cap))); }
                 if (opts.legend !== false) {
-                    el.querySelector('.sa-g1-leg').innerHTML = SH.legend(M, P, {toggle: true, hidden: hidden,
+                    const leg = el.querySelector('.sa-g1-leg');
+                    SH.set(leg, SH.legend(M, P, {toggle: true, hidden: hidden,
                         extra: '<li><span class="sa-swatch sa-sw-head" aria-hidden="true"></span>headroom (unused)</li>' +
                             '<li><span class="sa-swatch sa-sw-dash" aria-hidden="true"></span>cap ' + SA.esc(SA.rate(P.cap)) + '</li>' +
-                            '<li><span class="sa-swatch sa-sw-limit" aria-hidden="true"></span>limiting</li>'});
+                            '<li><span class="sa-swatch sa-sw-limit" aria-hidden="true"></span>limiting</li>'}));
+                    /* room for "Hosts drawn" hosts + other + not attributed + the 3 entries above */
+                    SH.reserveWrap(leg.firstElementChild, SH.legendSlots(P, 3), SH.legendMax);
                 }
                 const o = SH.opts(SH.axes(P, 'Mbit/s', true, r));
                 o.layout = {padding: {top: 26}};
@@ -131,8 +134,8 @@
                 chart = SH.chart(canvas, {type: 'line', data: {labels: SH.labels(P, r), datasets: sets}, options: o,
                     plugins: [SH.limitPlugin(true), selPlugin], sa: {P: P, r: r}});
                 canvas.setAttribute('aria-label', P.title + ': rate per host, stacked under the cap of ' + SA.rate(P.cap) + '. ' + SH.verdict(M, P).history);
-                el.querySelector('.sa-g1-note').textContent = any ? 'Hidden hosts are left out and the rest rescale; the cap and headroom come back when every host is shown.' :
-                    (opts.select ? 'Drag across the chart to pick a time.' : '');
+                SH.fixText(el.querySelector('.sa-g1-note'), any ? 'Hidden hosts are left out and the rest rescale; the cap and headroom come back when every host is shown.' :
+                    (opts.select ? 'Drag across the chart to pick a time.' : ''), [1, 2]);
             },
             setSel: function (s) { sel = s; if (chart) { chart.draw(); } },
             destroy: function () { SH.destroyCharts(el); el.innerHTML = ''; }

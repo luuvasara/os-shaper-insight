@@ -143,7 +143,8 @@
         const pipes = M ? M.pipes : [];
         const pb = document.getElementById('sa-pipebar');
         pb.innerHTML = pipes.length > 1 ? '<span id="sa-pipe-l">Pipe</span> <div class="btn-group btn-group-sm" role="group" aria-labelledby="sa-pipe-l">' + pipes.map(function (P) {
-            return '<button type="button" class="btn btn-default" data-pipe="' + SA.esc(P.n) + '" aria-pressed="' + (P.n === pipeN) + '">' + SA.esc(P.short) + (P.busy ? ' ▲' : '') + '</button>';
+            return '<button type="button" class="btn btn-default" data-pipe="' + SA.esc(P.n) + '" aria-pressed="' + (P.n === pipeN) + '">' + SA.esc(P.short) +
+                (SH.steady ? ' <span class="sa-up"' + (P.busy ? '' : ' style="visibility:hidden"') + '>▲</span>' : (P.busy ? ' ▲' : '')) + '</button>';
         }).join('') + '</div> <span class="sa-meta">One pipe at a time keeps the page short; the first visit opens the pipe that is limiting (▲) or the busiest.</span>' : '';
     }
     function pick(v, src) {
@@ -202,22 +203,32 @@
     const L = {
         l1: {
             html: function () {
-                return '<div class="sa-kpis" id="sa-x-kpis"></div><div class="sa-grid2">' + card('sa-slot-main', slotTitle('main')) + card('sa-x-tins', 'Classes (CAKE tins)') + '</div>' +
+                const k = '<div class="sa-kpi"><p class="sa-kpi-k"></p><p class="sa-kpi-v"></p><p class="sa-meta"></p></div>';
+                return '<div class="sa-kpis" id="sa-x-kpis">' + (SH.steady ? k + k + k + k : '') + '</div><div class="sa-grid2">' + card('sa-slot-main', slotTitle('main')) + card('sa-x-tins', 'Classes (CAKE tins)') + '</div>' +
                     '<div class="sa-grid2">' + card('sa-x-drops', 'Drops and ECN marks') + card('sa-x-top', 'Busiest hosts now') + '</div>' + card('sa-x-table', 'All hosts');
             },
             fill: function (P) {
                 const i = P.iNow, tot = i >= 0 ? (P.bits[i] || 0) : 0;
                 const limS = P.periods.reduce(function (s, x) { return s + (x[1] - x[0]) * P.step; }, 0);
                 const sending = SH.hostsAt(P, i).filter(function (h) { return !h.other; }).length;
-                const kpi = function (k, v, d) { return '<div class="sa-kpi"><p class="sa-kpi-k">' + k + '</p><p class="sa-kpi-v">' + v + '</p><p class="sa-meta">' + d + '</p></div>'; };
-                document.getElementById('sa-x-kpis').innerHTML =
+                const cards = [];
+                const kpi = function (k, v, d) { cards.push([k, v, d]); return '<div class="sa-kpi"><p class="sa-kpi-k">' + k + '</p><p class="sa-kpi-v">' + v + '</p><p class="sa-meta">' + d + '</p></div>'; };
+                const kh =
                     kpi(SA.esc(P.short) + ' now', SH.pct(tot / (P.cap || 1)) + ' of cap', SA.esc(SA.rate(tot) + ' of ' + SA.rate(P.cap))) +
                     kpi('State', P.busy ? SA.badge('warn', 'Limiting') : SA.badge('ok', 'Not limiting'), SA.esc(SH.dur(limS)) + ' limited in the window') +
-                    kpi('Drops + ECN marks now', P.drops ? SH.num((P.drops[i] || 0) + ((P.marks || [])[i] || 0)) + ' /s' : '–', P.drops ? 'counted per class, not per host' : 'not a CAKE pipe') +
+                    kpi('Drops + ECN marks now', P.drops ? SH.num((P.drops[i] || 0) + ((P.marks || [])[i] || 0)) + ' /s' : '–', P.drops ? (P.exact ? 'exact per host: see “Drops and ECN marks”' : 'counted per class, not per host') : 'not a CAKE pipe') +
                     kpi('Hosts', SH.num(sending) + ' sending', SH.num(P.hosts.length + P.otherInfo.seen) + ' seen in the window');
+                const kb = document.getElementById('sa-x-kpis');
+                if (!SH.steady) { kb.innerHTML = kh; } else {
+                    /* the four cards stay; their lines change in place, each a fixed number of lines */
+                    cards.forEach(function (c, j) {
+                        const ps = kb.children[j].children;
+                        SH.fix(ps[0], c[0], [1, 2]); SH.fix(ps[1], c[1], [1, 2]); SH.fix(ps[2], c[2], [2, 3]);
+                    });
+                }
                 SH.tinsPart(document.getElementById('sa-x-tins'), P);
                 SH.dropsStrip(document.getElementById('sa-x-drops'), P);
-                document.getElementById('sa-x-top').innerHTML = SH.topList(M, P, 8);
+                SH.putTopList(document.getElementById('sa-x-top'), M, P, 8);
                 SH.hostsTable(document.getElementById('sa-x-table'), P);
             }
         },
@@ -230,18 +241,39 @@
                     '<section class="sa-story" aria-labelledby="sa-s4"><h3 id="sa-s4"><span class="sa-n">4.</span> All hosts</h3><div id="sa-x-table"></div></section>';
             },
             fill: function (P) {
-                document.getElementById('sa-x-verdicts').innerHTML = M.pipes.map(function (Q) {
-                    const v = SH.verdict(M, Q);
-                    return '<section class="sa-verdict ' + (v.limiting ? 'sa-v-lim' : 'sa-v-ok') + '" aria-label="' + SA.esc(Q.title) + ': verdict"><h3>' +
-                        (v.limiting ? SA.badge('warn', 'Limiting') : SA.badge('ok', 'Not limiting')) + ' ' + SA.esc(v.title) + '</h3>' +
-                        v.lines.map(function (l) { return '<p>' + l + '</p>'; }).join('') + '</section>';
-                }).join('');
+                const vb = document.getElementById('sa-x-verdicts');
+                if (!SH.steady) {
+                    vb.innerHTML = M.pipes.map(function (Q) {
+                        const v = SH.verdict(M, Q);
+                        return '<section class="sa-verdict ' + (v.limiting ? 'sa-v-lim' : 'sa-v-ok') + '" aria-label="' + SA.esc(Q.title) + ': verdict"><h3>' +
+                            (v.limiting ? SA.badge('warn', 'Limiting') : SA.badge('ok', 'Not limiting')) + ' ' + SA.esc(v.title) + '</h3>' +
+                            v.lines.map(function (l) { return '<p>' + l + '</p>'; }).join('') + '</section>';
+                    }).join('');
+                } else {
+                    /* one card per pipe, built once for the list of pipes; the title and the lines (who, drops,
+                       when) change in place, each a fixed number of lines */
+                    const key = M.pipes.map(function (Q) { return Q.n; }).join(' ');
+                    if (vb._saKey !== key) {
+                        vb._saKey = key;
+                        vb.innerHTML = M.pipes.map(function (Q) {
+                            return '<section class="sa-verdict" aria-label="' + SA.esc(Q.title) + ': verdict"><h3></h3>' +
+                                SH.verdict(M, Q).lines.map(function () { return '<p></p>'; }).join('') + '</section>';
+                        }).join('');
+                    }
+                    M.pipes.forEach(function (Q, j) {
+                        const v = SH.verdict(M, Q), sec = vb.children[j];
+                        sec.classList.toggle('sa-v-lim', !!v.limiting); sec.classList.toggle('sa-v-ok', !v.limiting);
+                        SH.fix(sec.children[0], (v.limiting ? SA.badge('warn', 'Limiting') : SA.badge('ok', 'Not limiting')) + ' ' + SA.esc(v.title), [1, 2]);
+                        v.lines.forEach(function (l, m) { if (sec.children[m + 1]) { SH.fix(sec.children[m + 1], l, m === v.lines.length - 1 ? [2, 5] : [2, 4]); } });
+                    });
+                }
                 const v = SH.verdict(M, P);
-                document.getElementById('sa-x-who').innerHTML = v.who;
-                document.getElementById('sa-x-drops').innerHTML = (v.drops || 'This pipe has no per-class drop counters.') + (v.drops ? ' ' +
-                    (v.dropsOk ? 'Bulk takes the pressure, as intended: interactive traffic stays smooth.' : 'If drops reach the interactive classes, the priorities may need a look.') : '');
-                document.getElementById('sa-x-hist').textContent = v.history;
-                document.getElementById('sa-x-top').innerHTML = SH.topList(M, P, 5);
+                SH.fix(document.getElementById('sa-x-who'), v.who, [2, 4]);
+                SH.fix(document.getElementById('sa-x-drops'), (v.drops || (P.exact ? '' : 'This pipe has no per-class drop counters.')) + (v.drops ? ' ' +
+                    (v.dropsOk ? 'Bulk takes the pressure, as intended: interactive traffic stays smooth.' : 'If drops reach the interactive classes, the priorities may need a look.') : '') +
+                    (v.hostDrops ? (v.drops ? ' ' : '') + v.hostDrops : ''), [2, 5]);
+                SH.fixText(document.getElementById('sa-x-hist'), v.history, [2, 5]);
+                SH.putTopList(document.getElementById('sa-x-top'), M, P, 5);
                 SH.hostsTable(document.getElementById('sa-x-table'), P);
             }
         },
@@ -261,7 +293,9 @@
                 }).join('') + '<button type="button" class="btn btn-default btn-sm" data-a="' + Math.max(0, P.N - Math.ceil(P.N / 10)) + '" data-b="' + P.N + '">The newest tenth</button>' +
                     '<button type="button" class="btn btn-default btn-sm" data-a="0" data-b="' + P.N + '">The whole window</button>';
                 const ch = document.getElementById('sa-x-chips');
-                ch.innerHTML = '<span>Jump to:</span> ' + chips;
+                /* room for the most it can hold: "Jump to:", 4 limited periods and the 2 fixed shortcuts */
+                SH.set(ch, '<span>Jump to:</span> ' + chips);
+                SH.reserveWrap(ch, 7, function (el) { return 18 * (parseFloat(getComputedStyle(el).fontSize) || 14); });
                 if (insts.master && insts.master.setSel) { insts.master.setSel(l3sel); }
                 l3detail(P);
             }
@@ -281,8 +315,8 @@
                     }).join('') + '</section>';
             },
             fill: function (P) {
-                document.getElementById('sa-x-readouts').innerHTML = M.pipes.map(SH.readout).join('');
-                document.getElementById('sa-x-top').innerHTML = SH.topList(M, P, 8);
+                SH.readouts(document.getElementById('sa-x-readouts'), M);
+                SH.putTopList(document.getElementById('sa-x-top'), M, P, 8);
                 const tab = (document.querySelector('#sa-view [role=tab][aria-selected=true]') || {id: 'sa-t-hist'}).id.slice(5);
                 if (tab === 'hist') {
                     if (!fixed.hist) { fixed.hist = SH.graphs.g1.create(document.getElementById('sa-x-hist'), {height: 240}); }
@@ -302,7 +336,7 @@
                     '<section class="sa-card"><details><summary><h3 class="sa-inline-h">Per class (CAKE tins)</h3></summary><div id="sa-x-tins"></div></details></section>';
             },
             fill: function (P) {
-                document.getElementById('sa-x-readouts').innerHTML = M.pipes.map(SH.readout).join('');
+                SH.readouts(document.getElementById('sa-x-readouts'), M);
                 SH.hostsTable(document.getElementById('sa-x-table'), P);
                 SH.tinsPart(document.getElementById('sa-x-tins'), P);
             }
@@ -321,11 +355,12 @@
         const all = td.reduce(function (s, x) { return s + x; }, 0);
         const bk = P.tins.indexOf('Bulk');
         const span = (b - a) * P.step;
-        document.getElementById('sa-x-dh').textContent = 'Selected: ' + SH.span(P, a, b) + ' (' + SH.dur(span) + ')';
-        document.getElementById('sa-x-dlead').innerHTML = (lim ? SA.badge('warn', 'Limited ' + SH.dur(lim * P.step) + ' of ' + SH.dur(span)) : SA.badge('ok', 'Not limited')) + ' ' +
+        SH.fixText(document.getElementById('sa-x-dh'), 'Selected: ' + SH.span(P, a, b) + ' (' + SH.dur(span) + ')', [1, 2]);
+        SH.fix(document.getElementById('sa-x-dlead'), (lim ? SA.badge('warn', 'Limited ' + SH.dur(lim * P.step) + ' of ' + SH.dur(span)) : SA.badge('ok', 'Not limited')) + ' ' +
             SA.esc(P.short) + ' averaged ' + SA.esc(SA.rate(tot)) + ' (' + SH.pct(tot / (P.cap || 1)) + ' of the cap). ' +
             (k ? (k === 1 ? names[0] + ' took ' : SH.list(names) + ' took ') + SH.pct(acc / (P.cap || 1)) + ' of the line. ' : '') +
-            (all > 0.05 ? (bk >= 0 ? SH.pct(td[bk] / all) + ' of the drops were in Bulk (drops are counted per class).' : '') : 'No drops.');
+            (all > 0.05 ? (bk >= 0 ? SH.pct(td[bk] / all) + ' of the drops were in Bulk' + (P.exact ? '.' : ' (drops are counted per class).') : '') : 'No drops.') +
+            (P.exact && all > 0.05 ? ' Per host (exact CAKE counts): ' + (SH.exactSentence(P, a, b, 3) || 'none in this period') + '.' : ''), [3, 6]);
         const lo = Math.max(0, a - Math.round((b - a) * 0.25)), hi = Math.min(P.N, b + Math.round((b - a) * 0.25));
         if (!fixed.river) { fixed.river = SH.graphs.g1.create(document.getElementById('sa-x-river'), {height: 220, range: function () { return fixed.range; }}); }
         fixed.range = [lo, Math.max(hi, Math.min(P.N, lo + 6))];
@@ -339,7 +374,8 @@
         ], SH.hostsOver(P, a, b).map(function (h) {
             return {colour: h.other ? th.other : h.colour, name: h.other ? 'other hosts (summed)' : SH.nameHtml(h.ip), sortName: h.other ? '~' : (SH.extra.names[h.ip] || h.ip),
                 ip: h.other || h.ip === 'this firewall' ? '' : h.ip, rate: h.v, share: h.v / (P.cap || 1)};
-        }), {sort: ['rate', 'desc'], label: P.title + ': average per host over the selected time', scroll: true, empty: 'No host traffic in the selected time.'});
+        }), {sort: ['rate', 'desc'], label: P.title + ': average per host over the selected time', scroll: true, empty: 'No host traffic in the selected time.',
+            reserve: SH.steady ? Math.max(SH.shown || 8, P.all ? P.all.length : P.hosts.length) + 2 : 0});
     }
     document.addEventListener('click', function (e) {
         const b = e.target.closest && e.target.closest('#sa-x-chips button[data-a]');
@@ -407,6 +443,10 @@
             });
             r.removeAttribute('aria-busy');
             update(P);
+            /* a new view (the user's choice): what was held for the old one lets go */
+            SH.release();
+            SH.hold(document.getElementById('sa-viewbar'));
+            SH.hold(document.getElementById('sa-pipebar'));
         }, function (err) {
             r.removeAttribute('aria-busy');
             r.innerHTML = '<p>' + SA.badge('bad', 'Could not load the graph') + ' ' + SA.esc(err.message) + '</p>';
@@ -415,9 +455,9 @@
     }
     function update(P) {
         if (!document.getElementById('sa-pipe-title')) { return; }
-        document.getElementById('sa-pipe-title').textContent = P.title + (P.where.length ? ' · ' + P.where.join(', ') : '');
-        document.getElementById('sa-pipe-state').innerHTML = SH.stateHtml(P);
-        document.getElementById('sa-pipe-cap').textContent = SH.capText(P);
+        SH.fixText(document.getElementById('sa-pipe-title'), P.title + (P.where.length ? ' · ' + P.where.join(', ') : ''), [1, 2]);
+        SH.fix(document.getElementById('sa-pipe-state'), SH.stateHtml(P), [2, 5]);
+        SH.fixText(document.getElementById('sa-pipe-cap'), SH.capText(P), [2, 5]);
         L[view.layout].fill(P);
         Object.keys(insts).forEach(function (k) { insts[k].update(M, P); });
         document.body.setAttribute('data-sa-ready', '1');
@@ -462,7 +502,9 @@
             document.querySelectorAll('#sa-viewbar select[data-slot] option').forEach(function (o) { o.textContent = graphOption(o.value); });
             document.querySelectorAll('#sa-pipebar button[data-pipe]').forEach(function (b) {
                 const P = M.byId[b.getAttribute('data-pipe')];
-                if (P) { b.textContent = P.short + (P.busy ? ' ▲' : ''); }
+                /* steady: the mark is hidden, not removed, so the button keeps its width and the row its lines */
+                const up = b.querySelector('.sa-up');
+                if (P && up) { up.style.visibility = P.busy ? '' : 'hidden'; } else if (P) { b.textContent = P.short + (P.busy ? ' ▲' : ''); }
             });
             if (!document.querySelector('#sa-pipebar button') && M.pipes.length > 1) { drawBar(); }
         }

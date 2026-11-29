@@ -49,7 +49,10 @@
       next hop without losing the priority (lab: wash on, AF41 traffic in the Video tin, DSCP 0
       on the wire).
     Incoming marks from the internet are cleared first (2000-2009), so only our rules pick a
-    tin for incoming traffic; marks set by your own devices on outgoing traffic are kept.
+    tin for incoming traffic; marks set by your own devices on outgoing traffic are kept. This
+    clears every incoming mark on those links, also a provider's correct EF on its calls; the
+    setting general/trust_incoming_dscp (off by default) leaves them as they arrive instead,
+    and then a remote sender's mark picks the tin of anything not marked by our rules.
     Rules sit at 2000-2099: after core's localhost skips (200-203), before the captive portal
     (3000+), so every packet to or from the internet link passes them.
 """
@@ -105,6 +108,11 @@ def priorities(root):
             out.append({'class': item.findtext('class'), 'target': (item.findtext('target') or '').strip(),
                         'description': item.findtext('description') or ''})
     return out
+
+
+def trust_incoming(root):
+    """ :return: True when the marks arriving from the internet are kept (not cleared) """
+    return root.findtext('./OPNsense/ShaperInsight/general/trust_incoming_dscp') == '1'
 
 
 def links(root):
@@ -349,8 +357,9 @@ def build_rules(root, entries):
                       % (len(lks), MAX_LINKS, ', '.join(lks[MAX_LINKS:])))
         lks = lks[:MAX_LINKS]
     # marks arriving from the internet are not ours: clear them first, so only the rules
-    # below choose a tin for incoming traffic (number 2000-2009, one per link)
-    for i, ifname in enumerate(lks):
+    # below choose a tin for incoming traffic (number 2000-2009, one per link), unless the
+    # admin chose to keep them (Keep incoming marks)
+    for i, ifname in enumerate([] if trust_incoming(root) else lks):
         rules.append([str(2000 + i), 'setdscp', 'be', 'ip', 'from', 'any', 'to', 'any', 'in', 'via', ifname])
     for cls, (dscp, table, first, _, _) in CLASSES.items():
         if cls not in used:
@@ -474,7 +483,7 @@ def status(root):
         classes.append({'class': cls, 'dscp': dscp, 'tin': tin, 'what': what,
                         'members': [{'target': t, 'addresses': a, 'port': bool(port_spec(t)),
                                      'warning': mac_warning(t, a)} for t, a in members[cls].items()]})
-    return {'classes': classes, 'links': links(read_cfg()), 'rules': rules}
+    return {'classes': classes, 'links': links(read_cfg()), 'rules': rules, 'trust_incoming': trust_incoming(root)}
 
 
 def parse_neighbours(arp_text, ndp_text, skip_ifs=()):

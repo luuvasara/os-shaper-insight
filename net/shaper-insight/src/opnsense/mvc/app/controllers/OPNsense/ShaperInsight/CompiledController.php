@@ -36,6 +36,7 @@ class CompiledController extends \OPNsense\Base\IndexController
 {
     public function indexAction()
     {
+        $this->view->siMode = 'compiled';
         $this->view->pick('OPNsense/ShaperInsight/compiled');
     }
 }

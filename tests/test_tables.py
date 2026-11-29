@@ -315,6 +315,26 @@ class IncrementalHistory(unittest.TestCase):
         self.assertIsNone(node_merge(fake_history(1000, 360), d))                  # page had no host list yet
 
 
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_cake_hosts_series_merge(self):
+        # 2026.11.25a: the exact per-host drop series join like the pipe rows; totals come whole each time
+        def ch(start, names, n=360):
+            col = [float(start + k * 10) for k in range(n)]
+            return {'state': 'on', 'pipes': {'10000': {'covered_s': 3600, 'total': {'drops': start},
+                                                       'hosts': [], 'series': [[h, col, col] for h in names]}}}
+        old = dict(fake_history(1000, 360), cake_hosts=ch(1000, ['a', '']))
+        new_full = dict(fake_history(1030, 360), cake_hosts=ch(1030, ['a', '']))
+        d = self.s.delta(new_full, 1000 + 359 * 10)
+        self.assertEqual(len(d['cake_hosts']['pipes']['10000']['series'][0][1]), 5)
+        m = node_merge(old, d)
+        self.assertEqual(m['cake_hosts'], new_full['cake_hosts'])
+        other = dict(fake_history(1030, 360), cake_hosts=ch(1030, ['b', '']))
+        self.assertIsNone(node_merge(old, self.s.delta(other, 1000 + 359 * 10)))  # other hosts with drops: full answer
+        # upstream CAKE: no cake_hosts, the merge is the one of earlier releases
+        up = node_merge(fake_history(1000, 360), self.s.delta(fake_history(1030, 360), 1000 + 359 * 10))
+        self.assertNotIn('cake_hosts', up)
+
+
 class TablesInPages(unittest.TestCase):
     """ every table is SA.table (core's Tabulator) unless it is a form, with the reason in data-sa-form """
     VIEWS = os.path.join(SRC, 'mvc', 'app', 'views', 'OPNsense', 'ShaperInsight')

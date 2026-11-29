@@ -56,6 +56,10 @@ CONFIG_TYPE = {'fq_codel': 'FQ_CODEL', 'fq_pie': 'FQ_PIE', 'fifo': 'FIFO', '': '
 FQ_FLOW_BYTES = 96          # ~sizeof(struct fq_codel_flow) on amd64
 FQ_DEFAULT_FLOWS = 1024     # dn_sched_fq_codel.c default when flows is blank
 LEVELS = ['bad', 'warn', 'info', 'ok']
+# S10: the insight-level rows (sampler.py ASSESS_LIMITS) in plain words, as the sharing page's card names them
+ASSESS_NAMES = {'cores': 'CPU cores', 'free_ram_mb': 'available RAM',
+                'cpu_share': 'CPU share of the whole machine', 'cpu_ms_per_sample': 'sampler CPU per step',
+                'hosts': 'hosts stored', 'pf_states': 'pf states', 'ring_mb': 'host list size'}
 
 
 def _on(x):
@@ -562,9 +566,10 @@ def run_checks(snap, wans, prio_last=None, prio_wanted=False, reloaded=None, now
         sug = sampler.get('assess') or {}
         if (sampler.get('cost') or {}).get('hosts_mode') == 'every' and sug.get('suggest') == 'light':
             add('S10', 'info', 'Full insight looks heavy for this firewall (%s); Light is suggested.' %
-                ', '.join(sug.get('decided') or []),
-                'Full stores every host for 6 h and reads them every 10 s; the suggestion compares this box with '
-                'measured limits and changes nothing by itself.',
+                ', '.join(ASSESS_NAMES.get(k, k) for k in sug.get('decided') or []),
+                'Full stores every host for 6 h and reads them every 10 s. The suggestion judges CPU as a share '
+                'of all this firewall\'s cores (ex.: 200 ms per 10 s is 2 % of one core but 0.2 % of 10 cores) '
+                'and RAM against what is free; it changes nothing by itself.',
                 'Firewall: Shaper: Shaper Insight: sharing, "Recording settings" shows the table and applies Light.')
     elif sampler.get('state') == 'restarting':
         add('S10', 'warn', 'The sampler process ended; daemon(8) starts it again within 30 s.',

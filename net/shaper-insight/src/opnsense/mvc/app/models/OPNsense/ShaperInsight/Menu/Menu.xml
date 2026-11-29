@@ -8,6 +8,7 @@
             <InsightPriorities VisibleName="Shaper Insight: priorities" order="49" url="/ui/shaperinsight/priorities"/>
             <InsightBufferbloat VisibleName="Shaper Insight: bufferbloat test" order="50" url="/ui/shaperinsight/bufferbloat"/>
             <InsightGlossary VisibleName="Shaper Insight: glossary" order="51" url="/ui/shaperinsight/glossary"/>
+            <InsightDiagnostics VisibleName="Shaper Insight: diagnostics" order="52" url="/ui/shaperinsight/diagnostics"/>
         </Shaper>
     </Firewall>
 </menu>

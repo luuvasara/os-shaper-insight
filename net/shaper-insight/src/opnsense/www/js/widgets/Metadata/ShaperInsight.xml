@@ -4,6 +4,8 @@
         <link>/ui/shaperinsight/</link>
         <endpoints>
             <endpoint>/api/shaperinsight/status/summary</endpoint>
+            <endpoint>/api/shaperinsight/sampler/history</endpoint>
+            <endpoint>/api/shaperinsight/devices/list</endpoint>
         </endpoints>
         <translations>
             <title>Shaper status</title>
@@ -12,10 +14,45 @@
             <check>Check</check>
             <problem>Problem</problem>
             <pipe>Pipe</pipe>
-            <pipes>Pipes</pipes>
-            <notloaded>not loaded</notloaded>
-            <nopipes>No shaper pipes yet: set up the shaper</nopipes>
-            <unavailable>Shaper status is not available right now</unavailable>
+            <download>Download</download>
+            <upload>Upload</upload>
+            <loading>Loading the shaper status…</loading>
+            <unavailable>Shaper status is not available right now.</unavailable>
+            <openstatus>Open the status page</openstatus>
+            <nopipes>No shaper pipes yet, so there is nothing to graph.</nopipes>
+            <setup>Set up the shaper</setup>
+            <historyerror>The traffic history could not be read.</historyerror>
+            <opensharing>Open the sharing page</opensharing>
+            <sampleroff>The history sampler is switched off, so there are no graphs.</sampleroff>
+            <samplerfix>Switch it on in the sharing page's settings</samplerfix>
+            <samplerstopped>The history sampler is not running, so the graphs have stopped.</samplerstopped>
+            <samplerstart>Start it on the sharing page</samplerstart>
+            <nodata>Nothing recorded yet: the first points appear about 20 s after the sampler starts, for pipes that carry traffic.</nodata>
+            <who>Who uses the line</who>
+            <window>last 15 min</window>
+            <others>others</others>
+            <nohosts>No per-host traffic in the last 15 min.</nohosts>
+            <idle>idle</idle>
+            <wait>wait</wait>
+            <waitwhy>CAKE's average wait: how long a packet queued in the shaper. Ex.: CAKE aims for 5 ms; a wait far above that means the queue is building up.</waitwhy>
+            <ofcap>of the cap</ofcap>
+            <avg>average</avg>
+            <nodata_row>no reading</nodata_row>
+            <dropsrow>%s drops/s, %s ECN marks/s</dropsrow>
+            <srpipe>%s, last 15 min: now %s of a %s cap, average %s, peak %s.</srpipe>
+            <srwait>CAKE wait %s.</srwait>
+            <steppedin>CAKE stepped in:</steppedin>
+            <stepped>%s %s drops</stepped>
+            <marked>, %s ECN marks</marked>
+            <busiest>(busiest then: %s)</busiest>
+            <perclass>CAKE counts these per class, not per host.</perclass>
+            <plusmarks>%s + %s marks</plusmarks>
+            <marksonly>%s marks</marksonly>
+            <othersearlier>others / earlier hosts</othersearlier>
+            <covered>(per host: last %s min, since the counters started)</covered>
+            <exactnote>Exact CAKE counts per host (per-host CAKE).</exactnote>
+            <sourceexact>Last 15 min from the history sampler (10 s rows), refreshed every 15 s. No drops or ECN marks: CAKE did not need to step in. When it does, this line names each host with its exact count.</sourceexact>
+            <source>Last 15 min from the history sampler (10 s rows), refreshed every 15 s. No drops or ECN marks: CAKE did not need to step in.</source>
         </translations>
     </shaperinsight>
 </metadata>

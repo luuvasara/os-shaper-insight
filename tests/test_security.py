@@ -313,7 +313,9 @@ class S12Redactor(unittest.TestCase):
         self.assertNotIn('2a01', out)
         self.assertNotIn('203.0.113', out)
         self.assertIn('12:34:56', out)
-        src = read(SCRIPTS, 'compiled.py')
+        # 2026.11.25c: the panels are redacted in lib/report.finish (shared by the issue report)
+        src = read(SCRIPTS, 'compiled.py') + read(SCRIPTS, 'lib', 'report.py')
+        self.assertIn('report.finish(', read(SCRIPTS, 'compiled.py'))
         self.assertIn('descriptions=True', src)
         self.assertNotIn("descriptions=p.pop('descr', False)", src)
 

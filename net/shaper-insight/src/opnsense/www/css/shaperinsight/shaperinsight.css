@@ -89,7 +89,7 @@
 .sa-section h3 { font-size: 1.1em; margin: var(--sa-space-3) 0 var(--sa-space-2); }
 /* "Why?" and page links use the body text colour, underlined: the dark theme's link colour
    (#c03e14 on #373736) is 2.2:1, below WCAG 1.4.3's 4.5:1 */
-.sa-section .sa-why, .sa-section .sa-why:hover, .sa-meta a, .sa-section td a, .sa-lead a {
+.sa-section .sa-why, .sa-section .sa-why:hover, .sa-meta a, .sa-section td a, .sa-section .tabulator-cell a, .sa-lead a {
     color: inherit;
     text-decoration: underline;
     text-underline-offset: 3px;
@@ -324,6 +324,9 @@
 .sa-assess h3 { font-size: 1.1em; margin: 12px 0 4px; }
 .sa-assess-tbl { max-width: 900px; }
 .sa-assess-tbl tr.sa-decided { font-weight: 700; outline: 2px solid currentColor; outline-offset: -2px; }
+.sa-assess-list { list-style: none; padding: 0; margin: 6px 0; }
+.sa-assess-list li { padding: 6px 0; border-top: 1px solid rgba(128, 128, 128, 0.35); }
+.sa-assess-list li.sa-decided { border-left: 3px solid currentColor; padding-left: 8px; }
 @media (max-width: 767px) {
     .sa-grid2, .sa-grid-wide, .sa-grid-md, .sa-g4-grid { grid-template-columns: minmax(0, 1fr); }
     .sa-kpis { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -343,3 +346,52 @@
    the selected tab marked by its border and weight */
 #sa-view .nav-tabs > li > a { color: inherit; }
 #sa-view .nav-tabs > li.active > a { font-weight: 700; }
+/* 2026.11.23c, refreshes never move the page (sharing/model.js "steady layout"). Only under html.sa-steady,
+   which the page sets unless window.SA_STEADY = false (the test's negative control).
+   A text a refresh rewrites has a fixed number of lines (--sa-lines, --sa-lines-phone at 767 px or less):
+   a shorter one keeps the room, a longer one ends in "…" with a "Show all" button over its last line. */
+.sa-steady .sa-fix { position: relative; }
+.sa-steady .sa-fix-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--sa-lines); line-clamp: var(--sa-lines);
+    overflow: hidden; min-height: calc(var(--sa-lines) * 1lh); overflow-wrap: anywhere; overflow-anchor: none; }
+.sa-steady .sa-fix.sa-open .sa-fix-t { display: block; -webkit-line-clamp: none; line-clamp: none; overflow: visible; }
+.sa-steady .sa-more { position: absolute; right: 0; bottom: 0; min-height: 24px; padding: 0 4px; color: inherit; text-decoration: underline;
+    text-underline-offset: 3px; font-size: 0.9em; font-weight: 400; border: 0; }
+.sa-steady .sa-more[hidden] { display: none; }   /* Bootstrap's .btn display would otherwise win over [hidden] */
+.sa-steady .sa-more:focus-visible { outline: 2px solid currentColor; outline-offset: 0; }
+.sa-steady .sa-fix-t .sa-badge { line-height: inherit; white-space: normal; }   /* a big "Not limiting" on a phone wraps, not cut */
+@media (max-width: 767px) {
+    .sa-steady .sa-fix-t { -webkit-line-clamp: var(--sa-lines-phone); line-clamp: var(--sa-lines-phone); min-height: calc(var(--sa-lines-phone) * 1lh); }
+}
+/* top lists: rows of one height (a name ends in "…", its full form is in the tooltip and the hosts table),
+   and room for the most rows the list can have (--sa-rows, set by the page) */
+.sa-steady .sa-toplist li { min-height: 28px; box-sizing: border-box; }
+.sa-steady .sa-tl-name { white-space: nowrap; text-overflow: ellipsis; }
+.sa-steady .sa-rows { min-height: calc(var(--sa-rows) * 28px); }
+/* legends and shortcut rows: each entry at most 18em, so the page can reserve the lines the most entries need */
+.sa-steady .sa-legend li { max-width: 18em; min-width: 0; overflow: hidden; }
+.sa-steady .sa-legend .sa-leg-btn { max-width: 100%; min-width: 0; }
+.sa-steady .sa-legend .sa-name { min-width: 0; max-width: 100%; }
+.sa-steady .sa-chips .btn { max-width: 18em; overflow: hidden; text-overflow: ellipsis; }
+/* the reserved room stays empty below the entries: stretched flex lines would make the entries taller, and
+   the next reservation (entry height x lines) bigger again */
+.sa-steady .sa-reserved { align-content: flex-start; }
+.sa-g3-key { margin: 0 0 6px; }
+/* the browser's scroll anchoring (overflow-anchor: auto, the default) keeps what is on screen in place if
+   something above still changes size; it must not pick a node a refresh replaces as its anchor (a removed
+   anchor cancels the correction), so the rewritten parts are excluded and a stable heading or chart is used */
+.sa-steady .sa-toplist, .sa-steady .sa-legend, .sa-steady .sa-hz-box, .sa-steady .sa-pager, .sa-steady .sa-chips,
+.sa-steady .sa-g4-magl, .sa-steady #sa-view .tabulator-tableholder { overflow-anchor: none; }
+/* 2026.11.24b, the status page keeps still too (index.volt, common.js steady layout). The "graph starts" note sits
+   over the empty graph, so nothing moves when the graph starts */
+#sa-chart-empty { position: absolute; left: 0; right: 0; top: 40%; margin: 0; text-align: center; pointer-events: none; }
+.sa-tins-box:not(.sa-tins-multi) .sa-tins-ih { display: none; }
+.sa-tins-ih { font-size: 1em; margin: 8px 0 4px; }
+.sa-tins-note { margin: 0 0 6px; }
+#sa-errors.sa-fix { margin-bottom: 8px; }
+/* a table a refresh redraws is never the browser's scroll anchor (a removed row cancels the correction;
+   the view then followed the section below the table and jumped by the table's height) */
+.sa-steady .sa-grid .tabulator-tableholder, .sa-steady #sa-tins, .sa-steady #sa-summary { overflow-anchor: none; }
+/* the summary sentence takes the whole row whatever its length, next to an icon of one width (a short "OK"
+   sentence made the paragraph 239 px wide and moved it 8 px sideways: a layout shift on each change) */
+.sa-steady .sa-summary > .fa { flex: 0 0 40px; width: 40px; text-align: center; }
+.sa-steady .sa-summary > p { flex: 1 1 auto; min-width: 0; }

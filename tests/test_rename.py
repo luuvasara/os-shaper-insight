@@ -97,7 +97,7 @@ class Naming(unittest.TestCase):
     def test_menu_and_readme_say_what_it_is(self):
         menu = read(PKG, 'src', 'opnsense', 'mvc', 'app', 'models', 'OPNsense', 'ShaperInsight', 'Menu', 'Menu.xml')
         self.assertNotIn('Assistant', menu)
-        self.assertEqual(menu.count('VisibleName="Shaper Insight: '), 7)
+        self.assertEqual(menu.count('VisibleName="Shaper Insight: '), 8)    # + diagnostics (2026.11.25c)
         readme = read(HERE, '..', 'README.md')
         self.assertIn('not related to OPNsense\'s\n**Reporting › Insight**', readme)
         self.assertIn('pkg delete -y os-shaper-assistant-devel', readme)

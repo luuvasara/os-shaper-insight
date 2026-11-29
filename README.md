@@ -7,6 +7,11 @@ does what its configuration says, and it can **set up** a shaper for your intern
 and **undo** that setup. It changes your configuration only when you press Apply, Remove or
 a priority Apply, and the sections below list everything each of those writes.
 
+**Problems with this plugin go to https://github.com/luuvasara/os-shaper-insight/issues**, not
+to os-cake or OPNsense. It is unofficial and not made by either. A shaper it set up looks
+hand-made to them, so say in any report elsewhere that Shaper Insight made it (its objects are
+tagged `origin=ShaperInsight`, its CAKE entries named `[Insight] ...`).
+
 Its pages are under **Firewall › Shaper › Shaper Insight**. It is not related to OPNsense's
 **Reporting › Insight** (the NetFlow traffic reports); the name only says that it shows what
 the shaper does.
@@ -16,7 +21,7 @@ Earlier name: os-shaper-assistant (used only for early test installs until 2026-
 
 ## Screenshots
 
-All taken on the lab VM (versions 1.0.h to 1.0.k; the addresses are lab and documentation addresses), at
+All taken on the lab VM (versions 1.0.h to 2026.11.25e; the addresses are lab and documentation addresses), at
 1920x1080 unless noted; tall pages are cropped to their top part.
 
 **Sharing: who uses each pipe.** Each host's rate under the pipe's real payload cap, the
@@ -62,10 +67,17 @@ other pages links here.
 
 ![Glossary page: a search box and cards for the 15 most common mix-ups](docs/screenshots/glossary-light.png)
 
-**Dashboard widget "Shaper status".** Whether CAKE is really running on each pipe, on the
-OPNsense dashboard.
+**Dashboard widget "Shaper status".** Whether CAKE is really running on each pipe, the last
+15 minutes of each direction against its cap, who used the line, and which hosts were busiest
+when CAKE dropped packets.
 
-![OPNsense dashboard with the Shaper status widget next to core's Gateways, Traffic and Interfaces widgets](docs/screenshots/dashboard-widget-light.png)
+![OPNsense dashboard with the Shaper status widget: a warning line, download and upload sparklines against the cap, a "Who uses the line" bar per direction and a CAKE drops line, next to core's Gateways, Traffic and Interfaces widgets](docs/screenshots/dashboard-widget-light.png)
+
+**Diagnostics: one issue report.** Versions, packages, module files, runtime settings and log
+lines for a bug report, each line naming the command or file it came from, with addresses,
+names and descriptions hidden and a second scan as a check (1400x900).
+
+![Diagnostics page: the hide and keep-private-addresses checkboxes, the copy and download buttons, the hidden counts, "redaction check passed" and the Versions and files panel](docs/screenshots/diagnostics-light.png)
 
 **Dark theme** and **phone (390 px wide)**: the same sharing page in OPNsense's dark theme, and
 on a phone.
@@ -88,8 +100,13 @@ What it only reads:
 - **Firewall › Shaper › Shaper Insight: compiled config**: the generated dnctl input, the input
   after os-cake's rewrite, the loaded ipfw rules (the shaper's and Shaper Insight's own
   priority marks) and kernel objects, CAKE counters and versions, as text for a forum post.
-  Public addresses, MAC addresses, host names and the descriptions you typed are hidden by
-  default.
+  Addresses (public and, unless you keep them, private ones), MAC addresses, host names, URL
+  logins/paths/queries and the descriptions you typed are hidden by default.
+- **Firewall › Shaper › Shaper Insight: diagnostics**: one issue report to paste into a bug
+  report: versions and packages (with the upstream release a CAKE variant is based on), loaded
+  module files, where the configuration comes from, runtime sysctls, shaped interfaces and
+  offloads, the system, the checks, the configuration and recent log lines, each line naming the
+  command or file it was read from. Redacted the same way, with a second scan as a check.
 - **Firewall › Shaper › Shaper Insight: sharing** ("Who uses each pipe"): per pipe, the rate of
   every local host stacked under the pipe's payload cap (the configured rate × 1500 / (1500 +
   CAKE overhead): 840 Mbit/s with 42 bytes carries at most ~817 Mbit/s of IP packets), an
@@ -120,7 +137,14 @@ What it only reads:
 - **Tables**: every table sorts (click or Enter on a header), host tables show Name, IP, MAC and
   Manufacturer (from core's IEEE list, as the ARP page does; no lookups leave the firewall), and
   alias, pipe, queue and interface names link to their page in core with the content on hover.
-- **Glossary** and a **dashboard widget** "Shaper status".
+- **Glossary** and a **dashboard widget** "Shaper status": per pipe the last 15 minutes against the cap, who used
+  the line, and when CAKE dropped packets (full privilege: it reads the sampler's per-host history).
+- **Per-host CAKE counts** (2026.11.25a): with the per-host variant of CAKE (a build of os-cake / cake-kmod /
+  dummynet-st that adds `net.inet.ip.dummynet.cake.host_stats`), the sampler reads CAKE's own per-host drops,
+  ECN marks and sent bytes every 10 s (6 hours in `/var/run/shaperinsight/cakehosts.jsonl`), and the widget,
+  the sharing page and its hosts table name each host with its exact count. With upstream os-cake, CAKE counts
+  drops per class only: the widget then names the busiest hosts while CAKE dropped, and says so. The status
+  page says which CAKE is installed; `api/shaperinsight/sampler/cakehosts/<seconds>` lists the exact counts.
 
 What it changes, and only when you press the button:
 
@@ -145,6 +169,21 @@ What it changes, and only when you press the button:
   which marks that traffic from every device, both directions, the port on either end. Background
   is generic deprioritisation, for anything that should give way. While a priority is enabled,
   cron refreshes the tables every minute.
+  - **While a priority is enabled, every DSCP mark arriving from the internet is cleared** on
+    the marked links (rules 2000-2009), not only the marks on prioritised traffic. Otherwise any
+    remote sender could mark its packets EF and land in CAKE's Voice class, ahead of your chosen
+    devices, and a provider that marks everything CS1 would push ordinary downloads into Bulk.
+    The cost: a correct incoming mark (ex. a VoIP provider's EF on its calls) is lost too. The
+    priorities page has **Keep incoming marks** (off by default) for lines where those marks are
+    worth keeping. Marks your own devices set on outgoing traffic are always kept.
+  - **It replaces the ipfw startup script.** It installs `/usr/local/etc/rc.conf.d/ipfw`, which
+    points `firewall_script` at its own script; that script runs core's `/usr/local/etc/rc.ipfw`
+    first and then loads the priority rules. OPNsense has no include point for plugin ipfw rules,
+    and `firewall_script` holds one value, so the last file to set it wins. If another package
+    also sets it, only one of them runs and nobody gets an error: after installing anything that
+    touches ipfw, check that `sysrc -n firewall_script` still names
+    `/usr/local/opnsense/scripts/shaperinsight/rc.ipfw`. (os-cake does the same for `dnctl`
+    with `rc.conf.d/dnctl`; the two do not collide.)
 - **Bufferbloat test** downloads and uploads to third-party servers for about 45 s per run
   (defaults: Cloudflare's speed test and ping targets 1.1.1.1 and 9.9.9.9; the page names
   them and you can change them or set a rate cap). It sends roughly your line rate times the
@@ -168,9 +207,9 @@ built from that tag and its SHA-256. The package is not signed; check the hash. 
 OPNsense 26.7 (amd64).
 
 ```sh
-fetch https://github.com/luuvasara/os-shaper-insight/releases/download/v2026.11.23a/os-shaper-insight-devel-2026.11.23a.pkg
-sha256 -q os-shaper-insight-devel-2026.11.23a.pkg   # compare with SHA256SUMS on the release page
-pkg add os-shaper-insight-devel-2026.11.23a.pkg
+fetch https://github.com/luuvasara/os-shaper-insight/releases/download/v2026.11.29a/os-shaper-insight-devel-2026.11.29a.pkg
+sha256 -q os-shaper-insight-devel-2026.11.29a.pkg   # compare with SHA256SUMS on the release page
+pkg add os-shaper-insight-devel-2026.11.29a.pkg
 ```
 
 Updates are manual: install the next release's package the same way. Versions after 1.0.i are dated

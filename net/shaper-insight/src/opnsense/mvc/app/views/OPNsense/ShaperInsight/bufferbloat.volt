@@ -278,6 +278,18 @@ $(document).ready(function () {
             $('#sa-bb-saved').show().delay(3000).fadeOut();
         }, true);
     });
+    /* "named under Settings": open the collapsed Settings and bring them into view (a fragment link alone
+       leaves a closed <details> shut in some browsers) */
+    $('#sa-bb-settings-link').click(function (e) {
+        e.preventDefault();
+        const d = document.getElementById('sa-bb-settings');
+        d.open = true;
+        /* below OPNsense's fixed top bar, which on a phone would cover the "Settings" heading */
+        const bar = document.querySelector('header.page-head');
+        const below = bar ? Math.max(0, bar.getBoundingClientRect().bottom) : 0;
+        window.scrollTo(0, Math.max(0, window.scrollY + d.getBoundingClientRect().top - below - 8));
+        d.querySelector('summary').focus({preventScroll: true});
+    });
     $('#sa-bb-start').click(function () {
         const est = $(this).data('estimate');
         stdDialogConfirm('Run the bufferbloat test?',
@@ -306,7 +318,7 @@ $(document).ready(function () {
     the delay with the line idle, then fills it with downloads, with uploads, and with both, and measures again each time.
     The <b>added</b> delay is the grade, not the speed
     (<span class="sa-chip-slot" data-term="capacity-vs-bandwidth">capacity vs bandwidth</span>).</p>
-    <p class="sa-note">Run it when nobody needs the line for a minute. It uses the third parties named under Settings
+    <p class="sa-note">Run it when nobody needs the line for a minute. It uses the third parties named under <a href="#sa-bb-settings" id="sa-bb-settings-link">Settings</a>
     (by default Cloudflare's speed test for the load, and Cloudflare and Quad9, plus your WAN gateway, for the round trips); change them
     to servers of your own if you prefer.</p>
     <button type="button" class="btn btn-primary" id="sa-bb-start"><i class="fa fa-play fa-fw" aria-hidden="true"></i> Run the test</button>
@@ -333,7 +345,7 @@ $(document).ready(function () {
     <div id="sa-bb-history"></div>
 </div>
 <div class="content-box">
-    <details><summary class="sa-intro">Settings</summary>
+    <details id="sa-bb-settings"><summary class="sa-intro">Settings</summary>
     {{ partial('layout_partials/base_form', ['fields': formBufferbloat, 'id': 'frm_bufferbloat']) }}
     <div class="sa-intro"><button type="button" class="btn btn-primary" id="sa-bb-save">Save</button>
         <span id="sa-bb-saved" style="display:none" role="status">Saved.</span></div>

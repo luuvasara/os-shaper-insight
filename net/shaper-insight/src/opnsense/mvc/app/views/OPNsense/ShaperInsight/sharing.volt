@@ -89,6 +89,7 @@ window.SA_LAZY = {
                 <li>{{ lang._('scaled: as above, but when it is not known which CAKE class those hosts use (a host marks its own traffic, or a priority set by port), their counts are scaled down by one factor to what the pipe sent. Less accurate: a light host is cut as much as a heavy one.') }}</li>
             </ul>
             <p>{{ lang._('What pf counted on the internet side before CAKE is kept as “offered” (in the history API); on download the difference between offered and sent is what CAKE dropped. A connection that ends between two samples loses its last seconds. “Not attributed” is what the pipe carried that no state accounts for.') }}</p>
+            <p>{{ lang._('Drops and ECN marks per host: with the per-host variant of CAKE (os-cake 2026.11.25a and later builds of it) they are CAKE’s own counts, marked “exact CAKE counts”, read every 10 s. With upstream os-cake, CAKE counts them per class only, so the page names the busiest hosts at those moments and says that it does. The status page says which CAKE is installed.') }}</p>
         </details>
     </section>
     <section class="sa-section sa-viewbar-box" aria-labelledby="sa-h-view">

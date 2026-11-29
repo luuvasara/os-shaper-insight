@@ -18,4 +18,13 @@
             <pattern>api/shaperinsight/health/get</pattern>
         </patterns>
     </page-firewall-shaperinsight-status>
+    <!-- 2026.11.25d (review): Diagnostics carries system log lines and the unredacted report, so it is its own
+         privilege, not part of the read-only status one (the full privilege above covers it too) -->
+    <page-firewall-shaperinsight-diagnostics>
+        <name>Firewall: Shaper: Shaper Insight: diagnostics</name>
+        <patterns>
+            <pattern>ui/shaperinsight/diagnostics</pattern>
+            <pattern>api/shaperinsight/diagnostics/*</pattern>
+        </patterns>
+    </page-firewall-shaperinsight-diagnostics>
 </acl>

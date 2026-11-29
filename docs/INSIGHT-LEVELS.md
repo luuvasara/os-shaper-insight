@@ -1,6 +1,7 @@
 # Insight level: Full and Light
 
-Written: 2026-11-23 (plugin 1.0.j). Updated: 2026-11-23 (1.0.k: pf read cost and the pf states limit). Measured on a lab VM (OPNsense 26.7, 2 vCPU, 2.5 GB RAM).
+Written: 2026-11-23 (plugin 1.0.j). Updated: 2026-11-23 (1.0.k: pf read cost and the pf states limit). Updated: 2026-11-23 (2026.11.23b: CPU judged as a
+share of the whole machine; pf states information only; the host list against free RAM). Measured on a lab VM (OPNsense 26.7, 2 vCPU, 2.5 GB RAM).
 
 The sharing page has a "Recording settings" card (Firewall: Shaper: Shaper Insight: sharing). It sets an
 **insight level**:
@@ -52,26 +53,57 @@ The card reads cheap facts only:
 - the sampler's own cost block (CPU per sample, pf states, ring size);
 - the newest host list.
 
-It suggests **Light** when any row passes its limit, and **Full** otherwise. It shows a table: this firewall's
-value, where Full is suggested, where Light is, and which rows decided. One click applies the suggestion;
-nothing changes by itself.
+It suggests **Light** when any deciding row passes its limit, and **Full** otherwise. It shows a table: this
+firewall's value, where Full is suggested, where Light is, why the limit is where it is (with this firewall's
+numbers), and which rows decided. One click applies the suggestion; nothing changes by itself.
 
-The limits are named constants in one place, `ASSESS_LIMITS` in
-`src/opnsense/scripts/shaperinsight/sampler.py`. `sampler/assess` returns them with the values, and the page
-prints what the API returns. So the page and this file cannot disagree; if one of them is changed, change
-this table too.
+The limits are named constants in one place, `ASSESS_LIMITS` (plus `POLL_MS_BASE` and `POLL_MS_PER_HOST`) in
+`src/opnsense/scripts/shaperinsight/sampler.py`. Some are fixed; the CPU and RAM ones are shares, and
+`sampler/assess` turns them into this firewall's limit (its cores, its free RAM) and returns them with the values
+and a short reason per row. The page prints what the API returns. So the page and this file cannot disagree; if
+one of them is changed, change this table too.
+
+### Why the CPU rows changed in 2026.11.23b
+
+Before 2026.11.23b the limits were absolute numbers measured on the 2-vCPU lab VM: at most 100 ms of sampler
+CPU per 10 s step ("1 % of one core") and at most 3,000 pf states (a 100 ms read budget). On a
+12-core firewall with 18 hosts, about 5,000 pf states and 204 ms per sample, those rules would say Light (rows
+pf states and sampler CPU). Yet 204 ms per 10 s is 2 % of one core, which is 0.17 % of 12 cores: Full is cheap there. The
+sampler runs on one core, and the rest of the machine forwards packets, so what matters is the share of the
+whole machine, plus a check that one sample never gets long enough to delay the next.
+
+pf states are not a limit any more: their cost is the time to read and parse the state table, and that time is
+already inside the sampler's measured CPU. Counting them separately judged the same cost twice, with the lab
+VM's speed.
+
+### The rows
 
 | Row | Full suggested | Light suggested | How the limit was derived |
 |---|---|---|---|
 | CPU cores | from 2 | below 2 | Judgement: on one core the history reads compete with forwarding. |
 | Available RAM | from 512 MB | below 512 MB | Judgement: below that, every MB in `/var/run` counts. |
-| Hosts on the busiest pipe now | up to 100 | above 100 | Measured: one page poll with every host stored costs 235 ms at 100 hosts per pipe. That is 2.4 % of one core per open page at a 10 s refresh. At 1,000 hosts it is 1.8 s (18 %). The budget is 250 ms. |
-| pf states | up to 3,000 | above 3,000 | Measured: 16 ms + 0.027 ms per state per read. 1.0.j was 16 ms + 0.022 ms (2026-11-22: 16 ms at 60 states, 150 ms at 6,231). 1.0.k also pairs each connection's LAN-side state with its WAN-side one, and its parse costs 1.24–1.28 × 1.0.j's: +0.005 ms per state, 108 → 138 ms at 6,000 states on the VM's Python 3.13 (2026-11-23). A 100 ms budget gives about 3,100. |
-| Sampler CPU per 10 s step | up to 100 ms | above 100 ms | 1 % of one core. The sampler measures this itself (`cpu_ms_per_sample`). |
-| Host list (6 h) with every host, estimated | up to 10 MB | above 10 MB | The estimate is the hosts per pipe now × 24 B × 2,160 lines. 24 B is a measured entry of 21.3–24.2 B, rounded up for longer addresses. 100 hosts on 2 pipes measured 9.3 MB. |
-| That list as a share of available RAM | up to 5 % | above 5 % | Judgement: a convenience must not take a noticeable share of the RAM left. |
+| Full's CPU as a share of the whole machine (sampler + one open page) | up to 1 % | above 1 % | (sampler ms per step + one page poll ms) ÷ (10,000 ms × cores). Judgement: a convenience may use 1 % of the machine. On one core that is 100 ms per 10 s, the old fixed limit, so a one-core box is judged as before; ex.: on 12 cores it is 1,200 ms per 10 s. The sampler part is its own measurement (`cpu_ms_per_sample`). On Light the hosts are read every 30 s, so that mean holds a third of the pf reads; the missing reads (`pf_read_ms` + `pf_parse_ms`, wall time, so on the high side) are added back for the estimate at Full. A read the sampler slows down by itself (over 150 ms) stays slowed. The page part is the estimate below for the current host count. |
+| Sampler CPU per 10 s step (measured, one core) | up to 5,000 ms | above 5,000 ms | The sampler is single-threaded: a sample longer than half its 10 s step could delay the next one, whatever the core count. The row's reason also shows the measured value as a share of one core and of all cores (ex.: "2.0 % of one core = 0.17 % of 12 cores"). |
+| Hosts stored per sample at Full (all pipes, now) | up to (1 % × 10,000 ms × cores − 60) ÷ 0.9 | above that | One page poll (1 h window) with every host stored, measured on the lab VM: 84 ms at 16 hosts a pipe, 235 ms at 100, 1,812 ms at 1,000, 3,656 ms at 2,000, two pipes each. A line through them: 60 ms + 0.9 ms per stored host (240 / 1,860 / 3,660 ms). The limit is the host count at which one open page alone uses the 1 % budget: 44 hosts on 1 core (the cores row decides there anyway), 155 on 2, 1,266 on 12. Each further open page adds as much. Before 2026.11.23b: 100 hosts on the busiest pipe, on any machine. |
+| pf states | not a limit | – | Information: each read costs about 16 ms + 0.027 ms per state on the lab VM (1.0.k pairing included; 1.0.j was 0.022 ms; `TESTING.md`, per-host counting). That cost is inside the sampler CPU above. |
+| Host list (6 h) with every host, estimated | up to 5 % of available RAM | above that | The estimate is the stored hosts × 24 B × 2,160 lines (24 B: a measured entry of 21.3–24.2 B, rounded up for longer addresses; 100 hosts on 2 pipes measured 9.3 MB). Judgement: a convenience must not take a noticeable share of the RAM left. Before 2026.11.23b there was also a fixed 10 MB limit. |
+
+The page-poll costs and the pf read cost were measured on the lab VM's CPU. A faster CPU
+needs less; the budget then has room to spare, which is the safe side.
+
+What a 12-core firewall's numbers give (the fixture in `tests/test_sharing.py`, `InsightLevel.BIG`: 12
+cores, 1.9 GB available, 18 hosts taken on all 4 pipes as an upper bound, 5,000 states, 204 ms per sample):
+
+| | 12 cores | the same load on 2 cores | 1 core, 300 ms per sample |
+|---|---|---|---|
+| Sampler + one page | 204 + 125 ms | 204 + 125 ms | 300 + 125 ms |
+| Share of the machine | 0.27 % | 1.6 % | 4.2 % |
+| Hosts limit | 1,266 (72 stored) | 155 | 44 |
+| Suggestion | **Full** (2026.11.23a: Light, rows pf states and sampler CPU) | **Light** (CPU share) | **Light** (cores, CPU share) |
 
 The health check S10 (status page) adds an info line when every host is stored and the suggestion is Light.
+Since 2026.11.23b it names the deciding rows in plain words (ex.: "CPU share of the whole machine") and says that
+CPU is judged as a share of all cores (ex.: 200 ms per 10 s is 2 % of one core but 0.2 % of 10 cores).
 It also adds one when a pipe is over the 2,000-host ceiling (see below).
 
 ## Store every host: the ceiling

@@ -93,6 +93,17 @@ class SamplerController extends ApiControllerBase
     }
 
     /**
+     * the exact per-host CAKE counts of the last N seconds (per-host variant of CAKE only; with upstream
+     * CAKE "state" is "absent" and "pipes" is empty), per pipe: hosts with sent bytes, drops, ECN marks
+     * @param string $seconds 10 s to 6 h
+     */
+    public function cakehostsAction($seconds = '300')
+    {
+        $seconds = ctype_digit((string)$seconds) ? (int)$seconds : 300;
+        return $this->call('cakehosts', [(string)max(10, min($seconds, 21600))]);
+    }
+
+    /**
      * cheap facts about this firewall, the Full/Light thresholds and a suggested insight level;
      * read-only, the page applies a level only when the user clicks
      */

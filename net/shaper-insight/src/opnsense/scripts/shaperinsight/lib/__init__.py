@@ -66,7 +66,10 @@ DNCTL_CONF = '/usr/local/etc/dnctl.conf'
 IPFW_RULES = '/usr/local/etc/ipfw.rules'
 
 SYSCTLS = ['kern.hz', 'kern.vm_guest', 'net.pf.share_forward', 'net.pf.share_forward6',
-           'net.inet.ip.fw.one_pass', 'net.inet.ip.dummynet.io_pkt_drop']
+           'net.inet.ip.fw.one_pass', 'net.inet.ip.dummynet.io_pkt_drop',
+           # the per-host variant of CAKE only (2026.11.25a); -i skips it on upstream CAKE, so the same
+           # one sysctl run tells the two apart (lib/cakehosts.py)
+           'net.inet.ip.dummynet.cake.host_stats']
 CAKE_STATS = 'net.inet.ip.dummynet.cake.stats'
 
 # tin names by CAKE diffserv mode, in kernel tin order (cake-kmod / sch_cake)
@@ -208,6 +211,8 @@ def read_config(path=CONFIG):
         'cake': _items(root, './OPNsense/Cake/pipes/pipe'),
         'cake_general': {},
         'interfaces': {},
+        # login names, for the redaction of the compiled page and Diagnostics (2026.11.25g)
+        'users': sorted({(el.text or '').strip() for el in root.findall('./system/user/name')} - {''}),
     }
     general = root.find('./OPNsense/Cake/general')
     if general is not None:
@@ -365,7 +370,12 @@ def read_kernel(kldstat_text=None):
     counters_ts['cake'] = (w0 + time.time()) / 2
     head, sep, stats = out.partition(CAKE_STATS + '=')
     raw['sysctl'] = head.strip()
-    raw['cake_stats'] = stats.strip() if sep else ''
+    # the per-host variant appends host lines (local addresses and their traffic) for root readers: they
+    # are split off here, so the snapshot, the compiled page and the read-only status role carry the tin
+    # lines only, exactly as with upstream CAKE; the caller summarises them (no addresses kept)
+    from .cakehosts import split_stats
+    tin_text, host_lines = split_stats(stats.strip() if sep else '')
+    raw['cake_stats'] = tin_text
     rc = 0 if sep else 1
     timing['sysctl_kldstat'] = time.monotonic() - t0
 
@@ -377,6 +387,7 @@ def read_kernel(kldstat_text=None):
         'sysctl': sysctls,
         'cake_stats': parse_cake_stats(raw['cake_stats']),
         'cake_stats_available': rc == 0,
+        '_host_lines': host_lines,
         'raw': raw,
         'timing': timing,
         'counters_ts': counters_ts,
@@ -396,7 +407,10 @@ def oscake_status(kld_signature):
     """
     if not oscake_installed():
         return None
-    key = '%s|%s' % (_mtime_ns(CONFIG), kld_signature)
+    # os-cake's own version file is part of the key: replacing upstream os-cake by the per-host variant (or back)
+    # changes neither config.xml nor the module names, and its answer (host_stats) differs (lab rehearsal
+    # 2026-11-25: host_stats_info.wanted stayed null after the swap)
+    key = '%s|%s|%s' % (_mtime_ns(CONFIG), kld_signature, _mtime_ns(os.path.join(VERSION_DIR, 'cake')))
     path = os.path.join(CACHE_DIR, 'oscake.json')
     try:
         cached = _read_json(path)
@@ -457,6 +471,11 @@ def versions():
     for name, path in (('cake_kmod', '/usr/local/libexec/cake/kernel.version'),):
         out[name + '_built_for'] = _read(path)
     return out
+
+
+def _versions_mtime():
+    """ change marker of the version files versions() reads """
+    return ','.join(_mtime_ns(os.path.join(VERSION_DIR, n)) for n in ('core', 'shaper-insight', 'cake'))
 
 
 # ------------------------------------------------------------------ snapshot + cache
@@ -555,9 +574,12 @@ def snapshot(max_age=SNAPSHOT_TTL):
         except (OSError, ValueError):
             pass
         t0 = time.monotonic()
-        snap = {'generated': time.time(), 'cached': False, 'config_mtime': _mtime_ns(CONFIG)}
-        if old and old.get('config_mtime') == snap['config_mtime'] and not old.get('config_error'):
-            # config.xml unchanged: reuse its parse (and the versions read with it)
+        snap = {'generated': time.time(), 'cached': False, 'config_mtime': _mtime_ns(CONFIG),
+                'versions_mtime': _versions_mtime()}
+        if (old and old.get('config_mtime') == snap['config_mtime'] and not old.get('config_error')
+                and old.get('versions_mtime') == snap['versions_mtime'] and 'users' in old.get('config', {})):
+            # config.xml and the version files unchanged: reuse the parse and the versions read with it
+            # (a package upgrade rewrites only the version file, so it must be part of the key)
             snap['config'], snap['config_error'], snap['versions'] = old['config'], '', old['versions']
         else:
             from xml.etree.ElementTree import ParseError
@@ -580,6 +602,28 @@ def snapshot(max_age=SNAPSHOT_TTL):
         t1 = time.monotonic()
         snap['oscake'] = oscake_status(kld_sig)
         snap['kernel']['timing']['oscake'] = time.monotonic() - t1
+        # versions and files of the CAKE stack (paths, packages, hashes): read again only when the module set,
+        # the package database or one of its files changes (lib/specs.key), else carried over
+        t1 = time.monotonic()
+        from . import specs
+        snap['specs'] = specs.cached(snap['kernel']['kld']['modules'], (old or {}).get('specs'))
+        snap['kernel']['timing']['specs'] = time.monotonic() - t1
+        # which CAKE: upstream or the per-host variant, and whether its per-host counters are usable
+        from .cakehosts import variant, HOST_STATS
+        host_lines = snap['kernel'].pop('_host_lines', [])
+        sampler_state = None
+        if snap['kernel']['sysctl'].get(HOST_STATS) == '1' and not host_lines:
+            # rare path (on, but no host line in this read): the sampler compares two reads and knows
+            # whether traffic passed without host lines
+            try:
+                meta = _read_json(os.path.join(CACHE_DIR, 'sampler.json'))
+                if time.time() - meta.get('written', 0) < 60:
+                    sampler_state = meta.get('cake_hosts')
+            except (OSError, ValueError):
+                pass
+        snap['cake_variant'] = variant(snap['kernel']['sysctl'], host_lines, snap['kernel']['cake_stats'],
+                                       snap['config'], snap['oscake'], snap['versions'], snap['kernel']['kld'],
+                                       sampler_state)
         snap['kernel']['timing']['total'] = time.monotonic() - t0
         _write_json(path, snap)
         return snap

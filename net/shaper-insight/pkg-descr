@@ -31,6 +31,27 @@ os-cake is optional: it is detected at runtime.
 Plugin Changelog
 ================
 
+2026.11.29a
+
+* New Diagnostics page: one issue report (versions, packages, module
+  files, sysctls, interfaces, checks, configuration, shaper log lines),
+  each line naming its source; redacted, with a second scan as a check
+* Redaction on the compiled and Diagnostics pages also hides private
+  addresses (unless kept), URL logins/paths/queries, login names, email
+  addresses and secret values; copying is disabled when the check cannot run
+* Status page: every Module and timing value names its source; the page
+  and its live graph no longer move while refreshing; the installed
+  version shows at once after an upgrade
+* Dashboard widget with graphs: last 15 minutes per pipe, who used the
+  line, and the busiest hosts when CAKE dropped packets
+* Exact per-host CAKE counts when a per-host variant of CAKE is installed
+* Full/Light suggestion judges CPU as a share of the whole machine
+* Sharing page refreshes no longer move the page
+* Priorities: "Keep incoming marks" (off by default); the page explains
+  that incoming DSCP marks are cleared while a priority is enabled
+* README: where to report problems; the ipfw startup script
+  (firewall_script) is replaced, and only one package can do that
+
 2026.11.23a
 
 * Health check S3 tells redundant (reply-to), IPv6-off and idle rules

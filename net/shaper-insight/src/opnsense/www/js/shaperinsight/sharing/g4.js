@@ -27,8 +27,9 @@
 /*
  * G4 Flow ribbons: hosts flow into their CAKE class (from the priority assignment), each class flows to
  * Delivered or Dropped, and the cap's unused part is Spare. "Is the shaping doing its job?"
- * CAKE counts drops PER CLASS (tin), not per host: no ribbon runs from a host to Dropped, and the page says
- * so. A dropped flow is drawn as packet-equivalents (drops/s x 1,500 B), so it is visible next to the
+ * Upstream CAKE counts drops PER CLASS (tin), not per host: no ribbon runs from a host to Dropped, and the page
+ * says so. With the per-host variant (2026.11.25a) the note says the per-host drops are exact and the magnifier
+ * names the hosts. A dropped flow is drawn as packet-equivalents (drops/s x 1,500 B), so it is visible next to the
  * delivered bits; the magnifier gives the drop rates per class.
  * Needs chartjs-chart-sankey (vendored, MIT), loaded only while this graph is on screen.
  * opts: {height}
@@ -44,9 +45,9 @@
             '<button type="button" class="btn btn-default" data-w="now" aria-pressed="true">the newest step</button>' +
             '<button type="button" class="btn btn-default" data-w="win" aria-pressed="false">the shown window</button></div>' +
             ' <span class="sa-meta">The newest step shows what happens now; the window shows what usually happens.</span></div>' +
-            '<p class="sa-meta sa-g4-note"><b>Drops are counted per class</b>: CAKE keeps drop counters per class (tin), not per host, so the ribbons run host → class → outcome and never from a host straight to Dropped.</p>' +
+            '<p class="sa-meta sa-g4-note"></p>' +
             '<div class="sa-g4-grid"><div><div class="sa-chart-box" style="height:' + (opts.height || (SH.phone() ? 420 : 440)) + 'px"><canvas id="' + el.id + '-c" role="img"></canvas></div></div>' +
-            '<div class="sa-g4-mag"></div></div><p class="sa-meta sa-g4-cov"></p>';
+            '<div class="sa-g4-mag"><h4>Drops per class, magnified</h4><p class="sa-meta sa-g4-magp"></p><div class="sa-g4-magl"></div></div></div><p class="sa-meta sa-g4-cov"></p>';
         const canvas = el.querySelector('canvas');
         el.querySelector('.btn-group').addEventListener('click', function (e) {
             const b = e.target.closest('button[data-w]');
@@ -120,18 +121,26 @@
                 canvas.setAttribute('aria-label', P.title + ' flow: ' + flows.filter(function (f) { return !f.spare; }).map(function (f) {
                     return (f.ip ? SH.hostTitle(f.ip) : labels[f.from]) + ' to ' + labels[f.to] + ' ' + SA.rate(f.flow * 1e6);
                 }).join('; '));
+                /* upstream CAKE counts drops per class only; the per-host variant also per host (exact), named below */
+                SH.set(el.querySelector('.sa-g4-note'), P.exact ?
+                    '<b>Drops per host are exact here</b>: this CAKE counts drops per class and per host, so the magnifier names the hosts too. The ribbons still run host → class → outcome, as the classes decide which drops land where.' :
+                    '<b>Drops are counted per class</b>: CAKE keeps drop counters per class (tin), not per host, so the ribbons run host → class → outcome and never from a host straight to Dropped.');
                 /* the magnifier: drops are about 1 % of the bits, so they get their own scale */
                 const all = tinDrop.reduce(function (s, x) { return s + x; }, 0);
                 const mx = Math.max.apply(null, tinDrop.concat([0.001]));
                 const bk = tins.indexOf('Bulk');
-                el.querySelector('.sa-g4-mag').innerHTML = '<h4>Drops per class, magnified</h4><p class="sa-meta">' + (all > 0.05 ? SH.num(all) + ' drops/s ' +
-                    (win === 'now' ? 'in the newest step' : 'on average') + (bk >= 0 ? '; ' + SH.pct(tinDrop[bk] / all) + ' in Bulk.' : '.') : 'No drops ' + (win === 'now' ? 'in the newest step.' : 'in this window.')) + '</p>' +
-                    '<ul class="sa-toplist sa-g4-list" aria-label="Drops per class">' + tins.map(function (name, t) {
+                /* the mag's sentence is 2 lines (3 on a phone); the list has one row per class, a fixed count */
+                SH.fix(el.querySelector('.sa-g4-magp'), (all > 0.05 ? SH.num(all) + ' drops/s ' +
+                    (win === 'now' ? 'in the newest step' : 'on average') + (bk >= 0 ? '; ' + SH.pct(tinDrop[bk] / all) + ' in Bulk.' : '.') +
+                    (P.exact ? ' Per host (exact): ' + (SH.exactSentence(P, a, b, 3) || (win === 'now' ?
+                        'not counted for this step yet (the per-host counts reach the history one step later); see the shown window' :
+                        'none')) + '.' : '') : 'No drops ' + (win === 'now' ? 'in the newest step.' : 'in this window.')), [2, 3]);
+                SH.set(el.querySelector('.sa-g4-magl'), '<ul class="sa-toplist sa-g4-list" aria-label="Drops per class">' + tins.map(function (name, t) {
                         return '<li>' + (P.tins.length > 1 ? SH.tinSwatch(t) : '<span></span>') + '<span class="sa-tl-name">' + SA.esc(name) + '</span><span class="sa-tl-num">' +
                             SH.num(tinDrop[t]) + '/s</span><span class="sa-tl-num">' + (all > 0.05 ? SH.pct(tinDrop[t] / all) : '') + '</span><span class="sa-tl-bar" aria-hidden="true"><i style="width:' +
                             (tinDrop[t] / mx * 100).toFixed(1) + '%;background:' + th.drop + '"></i></span></li>';
-                    }).join('') + '</ul>';
-                el.querySelector('.sa-g4-cov').textContent = 'Hosts: the ' + coloured.length + ' coloured hosts by name; the rest of each class is one ribbon. Classes come from the priorities (a host without one is Best Effort).';
+                    }).join('') + '</ul>');
+                SH.fixText(el.querySelector('.sa-g4-cov'), 'Hosts: the ' + coloured.length + ' coloured hosts by name; the rest of each class is one ribbon. Classes come from the priorities (a host without one is Best Effort).', [1, 3]);
             },
             destroy: function () { SH.destroyCharts(el); el.innerHTML = ''; }
         };

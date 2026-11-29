@@ -44,7 +44,7 @@
 
     SH.graphs.g3 = {create: function (el, opts) {
         opts = opts || {};
-        el.innerHTML = '<p class="sa-g3-status"></p><ul class="sa-legend sa-g3-leg"></ul>' +
+        el.innerHTML = '<p class="sa-g3-status"></p><ul class="sa-legend sa-g3-leg"></ul><p class="sa-meta sa-g3-key">Framed groups are the CAKE classes, from the priorities.</p>' +
             '<div class="sa-chart-box" style="height:' + (opts.height || (SH.phone() ? 360 : 440)) + 'px"><canvas id="' + el.id + '-c" role="img"></canvas></div>' +
             '<p class="sa-meta sa-g3-tiny"></p>' + (opts.table === false ? '' : '<details class="sa-g3-det"><summary>Show the map as a table</summary><div class="sa-g3-tbl" id="' + el.id + '-t"></div></details>');
         const canvas = el.querySelector('canvas');
@@ -85,13 +85,15 @@
                     const dr = tinDrops(g);
                     return g + ' · ' + SA.rate(r) + (dr >= 0.5 ? ' · ▲ ' + SH.num(dr) + ' drops/s' : '');
                 };
-                el.querySelector('.sa-g3-status').innerHTML = (P.busy ? SA.badge('warn', 'Limiting: no headroom') : SA.badge('ok', 'Not limiting')) +
+                SH.fix(el.querySelector('.sa-g3-status'), (P.busy ? SA.badge('warn', 'Limiting: no headroom') : SA.badge('ok', 'Not limiting')) +
                     ' <b>' + SA.esc(SA.rate(total)) + '</b> of ' + SA.esc(SA.rate(P.cap)) + ' (' + SH.pct(total / (P.cap || 1)) + ') in the newest ' + P.step + ' s' +
-                    (P.drops ? ' · drops ' + SH.num(P.drops[i] || 0) + '/s' : '');
-                el.querySelector('.sa-g3-leg').innerHTML = P.hosts.map(function (h) {
+                    (P.drops ? ' · drops ' + SH.num(P.drops[i] || 0) + '/s' : ''), [1, 3]);
+                const leg = el.querySelector('.sa-g3-leg');
+                SH.set(leg, P.hosts.map(function (h) {
                     return '<li>' + SA.swatch(h.colour) + SH.nameHtml(h.ip) + '</li>';
                 }).join('') + '<li>' + SA.swatch(th.other) + 'other hosts</li><li><span class="sa-swatch sa-hatch" aria-hidden="true"></span>not attributed</li>' +
-                    '<li><span class="sa-swatch sa-sw-head" aria-hidden="true"></span>headroom</li><li class="sa-meta">Framed groups are the CAKE classes, from the priorities.</li>';
+                    '<li><span class="sa-swatch sa-sw-head" aria-hidden="true"></span>headroom</li>');
+                SH.reserveWrap(leg, SH.legendSlots(P, 1), SH.legendMax);
                 const naPat = SH.hatch(), headPat = SH.headroom();
                 const cfg = {type: 'treemap', data: {datasets: [{tree: data, key: 'v', groups: ['grp', 'label'], spacing: 1, borderWidth: 0, unsorted: true,
                     backgroundColor: function (c) {
@@ -119,9 +121,9 @@
                 canvas.setAttribute('aria-label', P.title + ' capacity map, newest step: ' + data.map(function (d) { return d.label + ' ' + SA.rate(d.v * 1e6); }).join(', '));
                 const tiny = P.tins.filter(function (g) { return !data.some(function (d) { return d.grp === g; }); })
                     .map(function (g) { const k = P.tins.indexOf(g); return g + ' ' + SA.rate(P.tinBits[k] ? (P.tinBits[k][i] || 0) : 0); });
-                el.querySelector('.sa-g3-tiny').textContent = (tiny.length ? 'Too small to draw at this scale: ' + tiny.join(', ') + '. ' : '') +
+                SH.fixText(el.querySelector('.sa-g3-tiny'), (tiny.length ? 'Too small to draw at this scale: ' + tiny.join(', ') + '. ' : '') +
                     (P.all ? 'Every host of the newest step has its own tile (small ones are merged per class).' :
-                        'The coloured hosts have their own tiles; the other hosts are one grey tile.');
+                        'The coloured hosts have their own tiles; the other hosts are one grey tile.'), [2, 4]);
                 if (el.querySelector('.sa-g3-tbl')) {
                     SA.table('#' + el.id + '-t', [
                         {title: 'Class', field: 'grp'},
@@ -131,7 +133,8 @@
                     ], data.map(function (d) {
                         return {grp: d.grp, name: d.ip ? SH.nameHtml(d.ip) : SA.esc(d.label), sortName: d.ip ? (SH.extra.names[d.ip] || d.ip) : '~' + d.label,
                             colour: d.head ? '' : d.na ? 'hatch' : d.colour, rate: d.v * 1e6, share: d.v * 1e6 / (P.cap || 1)};
-                    }), {sort: ['rate', 'desc'], label: P.title + ': the capacity map as a table'});
+                    }), {sort: ['rate', 'desc'], label: P.title + ': the capacity map as a table', reserve: SH.steady ? SH.legendSlots(P, 3 + P.tins.length) : 0});
+                    SH.hold(el.querySelector('.sa-g3-det'));
                 }
             },
             destroy: function () { SH.destroyCharts(el); el.innerHTML = ''; }

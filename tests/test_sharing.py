@@ -757,17 +757,21 @@ class StoreEveryHost(unittest.TestCase):
 
 
 class InsightLevel(unittest.TestCase):
-    """ the Full/Light suggestion: cheap reads, thresholds in one place, never applied by itself """
-    def facts(self, ncpu, free_pages, hosts, states, cpu_ms):
+    """ the Full/Light suggestion: cheap reads, thresholds in one place, never applied by itself;
+    since 2026.11.23b CPU is judged against the whole machine (all cores), not one core """
+    def facts(self, ncpu, free_pages, hosts, states, cpu_ms, pipes=1, extra=None):
         sysctl = {'hw.ncpu': str(ncpu), 'hw.model': 'Test CPU', 'hw.physmem': str(8 << 30), 'hw.pagesize': '4096',
                   'vm.stats.vm.v_free_count': str(free_pages), 'vm.stats.vm.v_inactive_count': '0'}
         # 1.0.k newest rows: [host, sent, offered(, {method: bytes})]
-        newest = {'p': {'1': [['h%d' % i, 1, 1] for i in range(hosts)], 'na-up': [['x', 1, 1]]}}
-        meta = {'cost': {'states': states, 'cpu_ms_per_sample': cpu_ms, 'hosts_base_s': 10, 'hosts_mode': 'every'}}
-        return sysctl, newest, meta
+        newest = {'p': {str(n + 1): [['h%d' % i, 1, 1] for i in range(hosts)] for n in range(pipes)}}
+        newest['p']['na-up'] = [['x', 1, 1]]
+        cost = {'states': states, 'cpu_ms_per_sample': cpu_ms, 'hosts_base_s': 10, 'hosts_every_s': 10,
+                'hosts_mode': 'every'}
+        cost.update(extra or {})
+        return sysctl, newest, {'cost': cost}
 
-    def run_assess(self, *a):
-        sysctl, newest, meta = self.facts(*a)
+    def run_assess(self, *a, **kw):
+        sysctl, newest, meta = self.facts(*a, **kw)
         with tempfile.TemporaryDirectory() as d:
             mp = os.path.join(d, 'meta.json')
             with open(mp, 'w') as f:
@@ -776,20 +780,96 @@ class InsightLevel(unittest.TestCase):
                     mock.patch.object(sampler, 'read_newest', return_value=newest), mock.patch.object(sampler, 'META', mp):
                 return sampler.assess()
 
+    @staticmethod
+    def row(r, key):
+        return next(x for x in r['rows'] if x['key'] == key)
+
     def test_small_box_full(self):
         r = self.run_assess(4, 1 << 19, 40, 800, 12.0)          # 2 GB available
         self.assertEqual(r['suggest'], 'full')
         self.assertEqual(r['decided'], [])
         self.assertEqual({x['key'] for x in r['rows']}, set(sampler.ASSESS_LIMITS))
+        self.assertTrue(all(x['why'] for x in r['rows']))        # every row says why
 
     def test_many_hosts_on_two_cores_light_with_reasons(self):
         r = self.run_assess(2, 1 << 17, 4800, 30000, 40.0)       # 512 MB available
         self.assertEqual(r['suggest'], 'light')
         self.assertIn('hosts', r['decided'])
-        self.assertIn('pf_states', r['decided'])
-        ring = next(x for x in r['rows'] if x['key'] == 'ring_mb')
+        self.assertIn('cpu_share', r['decided'])
+        self.assertNotIn('pf_states', r['decided'])              # information only since 2026.11.23b
+        ring = self.row(r, 'ring_mb')
         # 4,800 hosts: the ring is estimated at the ceiling, 2,000 hosts x 24 B x 2,160 lines
         self.assertAlmostEqual(ring['value'], 2000 * sampler.RING_BYTES_PER_HOST * sampler.HOSTS_KEEP / 1e6, places=0)
+        self.assertEqual(ring['full_max'], round(0.05 * 512, 1))  # 5 % of the RAM available, not a fixed 10 MB
+
+    # An example 12-core firewall: 12 cores, 1.9 GB available, 18 hosts on the busiest pipe (taken on all
+    # 4 pipes, an upper bound), about 5,000 pf states, 204 ms of sampler CPU per 10 s sample, a 2-3 MB host
+    # list. 2026.11.23a would suggest Light for it (rows pf_states and cpu_ms_per_sample) although Full is
+    # cheap there.
+    BIG = dict(free_pages=int(1.9 * (1 << 30)) // 4096, hosts=18, states=5000, cpu_ms=204.0, pipes=4,
+                extra={'ring_bytes': 3000000, 'pf_read_ms': 60.0, 'pf_parse_ms': 120.0})
+
+    def test_busy_numbers_full_on_twelve_cores(self):
+        r = self.run_assess(12, **self.BIG)
+        self.assertEqual(r['suggest'], 'full', r['decided'])
+        self.assertEqual(r['decided'], [])
+        share = self.row(r, 'cpu_share')
+        # sampler 204 ms + one open page 60 + 0.9 x 72 hosts = 124.8 ms, over 12 cores x 10 s
+        self.assertEqual(r['cpu']['poll_ms'], 124.8)
+        self.assertAlmostEqual(share['value'], (204 + 124.8) / 120000, places=5)
+        self.assertEqual(share['full_max'], 0.01)
+        self.assertEqual(self.row(r, 'hosts')['full_max'], int((1200 - 60) / 0.9))     # 1,266 hosts on 12 cores
+        self.assertEqual(self.row(r, 'cpu_ms_per_sample')['full_max'], 5000)
+        self.assertIn('2.0 % of one core = 0.17 % of 12 cores', self.row(r, 'cpu_ms_per_sample')['why'])
+        pf = self.row(r, 'pf_states')
+        self.assertIsNone(pf['light'])
+        self.assertTrue(pf['info'])
+
+    def test_same_load_on_two_cores_light(self):
+        r = self.run_assess(2, **self.BIG)
+        self.assertEqual(r['suggest'], 'light')
+        self.assertEqual(r['decided'], ['cpu_share'])            # (204 + 124.8) / 20,000 = 1.6 % of the machine
+
+    def test_one_core_300_ms_light(self):
+        p = dict(self.BIG, cpu_ms=300.0)
+        r = self.run_assess(1, **p)
+        self.assertEqual(r['suggest'], 'light')
+        self.assertIn('cores', r['decided'])
+        self.assertIn('cpu_share', r['decided'])
+        self.assertNotIn('cpu_ms_per_sample', r['decided'])     # 300 ms is far from half of the 10 s step
+
+    def test_single_core_cap(self):
+        # a sample over half the step on one core: Light even when the machine share would allow it
+        r = self.run_assess(1024, 1 << 19, 10, 100, 5500.0)
+        self.assertEqual(r['decided'], ['cpu_ms_per_sample'])
+
+    def test_pf_states_alone_never_decide(self):
+        r = self.run_assess(8, 1 << 19, 10, 200000, 20.0)
+        self.assertEqual(r['suggest'], 'full')
+
+    def test_light_measurement_is_raised_to_full(self):
+        # on Light the hosts are read every 30 s: two of three steps have no pf read, so the mean is low;
+        # the estimate for Full adds the missing reads back (60 + 30 ms) x (1 - 1/3)
+        r = self.run_assess(2, 1 << 19, 10, 3000, 50.0, extra={'hosts_every_s': 30, 'hosts_base_s': 30,
+                                                                'pf_read_ms': 60.0, 'pf_parse_ms': 30.0})
+        self.assertTrue(r['cpu']['sampler_estimated'])
+        self.assertEqual(r['cpu']['sampler_ms'], 110.0)
+        # a read the sampler slowed down by itself (parse over 150 ms) stays slowed at Full: no estimate
+        r = self.run_assess(2, 1 << 19, 10, 3000, 50.0, extra={'hosts_every_s': 20, 'pf_read_ms': 60.0, 'pf_parse_ms': 160.0})
+        self.assertFalse(r['cpu']['sampler_estimated'])
+
+    def test_unknown_cores_decide_nothing(self):
+        sysctl, newest, meta = self.facts(4, 1 << 19, 10, 100, 20.0)
+        sysctl.pop('hw.ncpu')
+        with tempfile.TemporaryDirectory() as d:
+            mp = os.path.join(d, 'meta.json')
+            with open(mp, 'w') as f:
+                json.dump(meta, f)
+            with mock.patch.object(sampler, 'sysctl_values', return_value=sysctl), \
+                    mock.patch.object(sampler, 'read_newest', return_value=newest), mock.patch.object(sampler, 'META', mp):
+                r = sampler.assess()
+        self.assertEqual(r['suggest'], 'full')
+        self.assertIsNone(self.row(r, 'cpu_share')['value'])
 
     def test_levels_are_the_documented_presets(self):
         self.assertEqual(sampler.LEVELS['full'], {'store_all_hosts': '1', 'hosts_interval': '10', 'poll_seconds': '10'})

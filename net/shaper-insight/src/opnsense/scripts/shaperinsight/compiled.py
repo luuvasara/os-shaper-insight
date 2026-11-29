@@ -30,10 +30,27 @@
     loaded. Every panel comes in a plain and a redacted form (see lib/redact.py).
 """
 import json
-import time
 import os
-from lib import snapshot, oscake_rewrite, _read, run, DNCTL_CONF, IPFW_RULES, SYSCTLS, CAKE_STATS
-from lib.redact import Redactor, sysctl_names
+import sys
+import time
+from lib import snapshot, oscake_rewrite, _read, run, DNCTL_CONF, IPFW_RULES, SYSCTLS, CAKE_STATS, SYSCTL
+from lib.redact import sysctl_names
+from lib import report, specs
+
+SYSLOG = '/var/log/system/latest.log'
+# files the shaper's configuration passes through, with what each is (sources panel)
+SOURCE_FILES = [
+    (DNCTL_CONF, 'pipes and queues, written by the core template Shaper/+TARGETS; rc.d/dnctl loads it'),
+    (IPFW_RULES, 'firewall rules incl. the shaper rules 60000+, written by the core template IPFW/+TARGETS'),
+    ('/usr/local/opnsense/version/cake', 'os-cake version file'),
+    ('/var/run/cake-kmod.loaded', 'os-cake: which dn_cake.ko it loaded (kld id, boot time, file, SHA256)'),
+    ('/var/run/dummynet-st.loaded', 'os-cake: SHA256 of the dummynet_st.ko it loaded'),
+    ('/var/run/cake.pid', 'os-cake: CAKE active (the services list entry)'),
+    ('/usr/local/libexec/cake/dummynet.sha256', 'cake-kmod: the dummynet.ko it was built against'),
+    ('/usr/local/libexec/cake/kernel.version', 'cake-kmod: the kernel it was built for'),
+    ('/usr/local/libexec/dummynet-st/dummynet.sha256', 'dummynet-st: the dummynet.ko it replaces'),
+    ('/usr/local/libexec/dummynet-st/kernel.version', 'dummynet-st: the kernel it was built for'),
+]
 
 
 def cake_entries(cfg):
@@ -62,6 +79,86 @@ def shaper_lines(text):
     return '\n'.join(out)
 
 
+def _mtime(path):
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return None
+
+
+def _tail(path, size=1 << 19):
+    """ the last `size` bytes of a log file, whole lines only """
+    try:
+        with open(path, 'rb') as f:
+            f.seek(0, 2)
+            end = f.tell()
+            f.seek(max(0, end - size))
+            data = f.read().decode('utf-8', 'replace')
+        return data if end <= size else data.split('\n', 1)[-1]
+    except OSError as exc:
+        return '(cannot read %s: %s)' % (path, exc.strerror)
+
+
+def versions_panel(snap):
+    """ "Versions and files": from the snapshot's cached collector (lib/specs), no command of its own """
+    spec = (snap.get('specs') or {}).get('data') or {}
+    variant = (snap.get('cake_variant') or {}).get('variant')
+    return {'id': 'versions_files', 'title': 'Versions and files',
+            'help': 'OPNsense, kernel, every CAKE-related package with its install date, which CAKE runs and the '
+                    'upstream release it is based on, the loaded module files and the dummynet.ko check. Each line '
+                    'names the command or file it was read from.',
+            'text': report.versions_files(spec, snap['versions'], variant)}
+
+
+def issue_panels(snap, analysis):
+    """ the diagnostics panels that need commands of their own (only on the diagnostics page, opened by hand) """
+    rc, rt, err = run([SYSCTL, '-ie', 'net.inet.ip.dummynet', 'kern.hz', 'net.pf.share_forward', 'net.pf.share_forward6',
+                       'net.inet.ip.fw.one_pass', 'net.inet.ip.fw.enable', 'kern.timecounter.hardware'])
+    runtime = report.runtime(rt) or 'unknown (sysctl -ie net.inet.ip.dummynet failed: %s)' % err.strip()[:160]
+    env = report.environment(run([SYSCTL, '-ie', 'hw.model', 'hw.ncpu', 'hw.physmem', 'kern.boottime',
+                                  'kern.vm_guest'])[1])
+    devs = report.shaped_devices(snap['config'])
+    ifc, descs = {}, {}
+    for _, dev in devs:
+        if dev not in ifc:
+            ifc[dev] = run(['/sbin/ifconfig', dev])
+            name = report.dev_sysctl(dev)
+            out = run([SYSCTL, '-in', name])[1].strip() if name else ''
+            descs[dev] = out or None
+    files = [(p, what, _mtime(p)) for p, what in SOURCE_FILES]
+    logs = report.logs(run(['/sbin/dmesg'])[1], _tail(SYSLOG), drivers=[report.driver_of(d) for _, d in devs])
+    errors = [e for e in (snap['kernel']['raw'].get('dnctl_error'), snap['kernel']['raw'].get('ipfw_error'),
+                          snap.get('config_error')) if e]
+    return {
+        'sources': {'id': 'sources', 'title': 'Where the configuration comes from',
+                    'help': 'The config.xml sections and the files generated from them, with their last write '
+                            '(a template write is a shaper reload). Ex.: an old ipfw.rules time after an Apply means '
+                            'the reload did not run.',
+                    'text': report.sources(files, snap['config'])},
+        'runtime': {'id': 'runtime', 'title': 'Runtime settings (sysctl -ie net.inet.ip.dummynet, timing, forwarding)',
+                    'help': 'Every dummynet and CAKE setting the kernel has now (the statistics dump is in its own '
+                            'panel), kern.hz and the forwarding switches Shaper Insight checks.',
+                    'text': runtime},
+        'nics': {'id': 'nics', 'title': 'Shaped interfaces (ifconfig)',
+                 'help': 'The devices the enabled shaper rules use: driver, model, MTU and offloads (TSO, LRO, '
+                         'checksum). Ex.: LRO on a shaped interface makes the shaper see large merged packets. '
+                         'MAC and address lines are left out.',
+                 'text': report.nics(devs, ifc, descs)},
+        'environment': {'id': 'environment', 'title': 'System',
+                        'help': 'CPU, cores, RAM, uptime and whether OPNsense runs in a VM: the shaper\'s timing '
+                                'depends on all of them.',
+                        'text': env},
+        'state': {'id': 'state', 'title': 'Checks and current state',
+                  'help': 'What Shaper Insight\'s checks found (as on the status page), os-cake\'s warnings and each '
+                          'CAKE pipe\'s totals since it was set up.',
+                  'text': report.state(analysis, snap['kernel']['cake_stats'], errors)},
+        'logs': {'id': 'logs', 'title': 'Recent shaper log lines (kernel, os-cake, Shaper Insight)',
+                 'help': 'The newest 30 lines from each of dmesg and the system log (%s): %s.'
+                         % (SYSLOG, report.LOG_SOURCES),
+                 'text': logs},
+    }
+
+
 def prio_marks():
     """ the priority rules (prio.py) with counters, and the addresses in their tables """
     rc, out, err = run(['/sbin/ipfw', '-S', 'show', '2000-2099'])
@@ -76,18 +173,26 @@ def prio_marks():
     return '\n'.join(lines)
 
 
-if __name__ == '__main__':
+def main(mode):
+    """ :param mode: 'compiled' (the compiled page: versions header + configuration) or 'diagnostics' (the
+    full issue report: every section a maintainer asks for, 2026.11.25c) """
     t0 = time.monotonic()
+    full = mode == 'diagnostics'
     snap = snapshot()
     raw = snap['kernel']['raw']
-    v = snap['versions']
     dnctl_conf = _read(DNCTL_CONF) or ''
     rewrite, rewrite_errors = oscake_rewrite(dnctl_conf) if snap.get('oscake') is not None else (None, [])
     sysctl_lines = raw.get('sysctl', '').strip()
-    panels = [
-        {'id': 'versions', 'title': 'Versions',
-         'help': 'OPNsense, kernel, plugin and os-cake versions. Forum helpers ask for these first.',
-         'text': '\n'.join('%s: %s' % (k, v[k]) for k in sorted(v) if v[k])},
+    extra = {}
+    if full:
+        from lib.analysis import analyse
+        try:
+            analysis = analyse(snap)
+        except Exception as exc:    # noqa: BLE001 - the report still carries everything else
+            analysis = {'summary': {'level': 'bad', 'text': 'checks failed: %s' % exc}}
+        extra = issue_panels(snap, analysis)
+    panels = [versions_panel(snap)] + [extra[k] for k in ('sources', 'runtime', 'nics', 'environment', 'state')
+                                       if k in extra] + [
         {'id': 'dnctl_conf', 'title': 'dnctl input generated by the shaper (%s)' % DNCTL_CONF,
          'help': 'The pipes and queues the core template wrote from Firewall: Shaper. rc.d/dnctl feeds this file '
                  'to dnctl on every Apply and firewall reload.',
@@ -121,24 +226,35 @@ if __name__ == '__main__':
          'help': 'One line per pipe, instance and tin. Delays are in microseconds.',
          'text': (raw.get('cake_stats') or '').strip() or '(not available: no CAKE scheduler loaded, or cake-kmod '
                                                           'older than 1.3)'},
-        {'id': 'tunables', 'title': 'Timer and forwarding settings',
-         'help': 'kern.hz sets the shaper\'s timing; share_forward lets policy-routed traffic reach the shaper.',
-         'text': sysctl_lines},
         {'id': 'modules', 'title': 'Kernel modules (kldstat)',
-         'help': 'dummynet.ko is the shaper; dn_cake.ko (or dummynet_st.ko) adds CAKE.',
+         'help': 'dummynet.ko is the shaper; dn_cake.ko (or dummynet_st.ko) adds CAKE. Paths and packages: '
+                 'Versions and files, at the top.',
          'text': '\n'.join(line for line in (raw.get('kldstat') or '').splitlines()
                            if line.startswith('Id') or any(m in line for m in ('dummynet', 'dn_cake', 'ipfw')))},
-    ]
+    ] + ([extra['logs']] if full else [])
     # exact names that are safe to show: sysctl names the kernel itself printed, the files
     # this script names, the kernel modules kldstat listed. Nothing is allowed by pattern.
     allow = set(SYSCTLS) | {CAKE_STATS} | sysctl_names(sysctl_lines) | sysctl_names(raw.get('cake_stats', ''))
+    allow |= sysctl_names((extra.get('runtime') or {}).get('text', '')) | specs.FILE_NAMES
+    allow |= {'hw.model', 'hw.ncpu', 'hw.physmem', 'kern.boottime', 'kern.vm_guest', 'kern.osrelease',
+              'kern.timecounter.hardware', 'net.inet.ip.dummynet', 'net.inet.ip.fw.enable', 'rc.d', 'specs.py'}
+    allow |= {report.dev_sysctl(d) for _, d in report.shaped_devices(snap['config']) if report.dev_sysctl(d)}
     allow |= {os.path.basename(f) for f in (DNCTL_CONF, IPFW_RULES)}
     allow |= set(snap['kernel'].get('kld', {}).get('modules', []))
-    red = Redactor(allow)
-    for p in panels:
-        # comment redaction for every panel, not opt-in: a panel added later, or text a template
-        # writes after "#", is covered without anyone remembering to ask (review S12)
-        p.pop('descr', None)
-        p['redacted'] = red.text(p['text'], descriptions=True)
-    print(json.dumps({'panels': panels, 'redactions': red.counts(), 'generated': snap['generated'],
-                      'cached': snap['cached'], 'elapsed_ms': round((time.monotonic() - t0) * 1000, 1)}))
+    head = ('### %s\n\nGenerated %s by Shaper Insight %s (Firewall: Shaper: Shaper Insight: %s). Every line '
+            'names the command or file it was read from.' %
+            ('Shaper issue report' if full else 'Shaper configuration', report.when(snap['generated']),
+             snap['versions'].get('plugin') or 'unknown', 'diagnostics' if full else 'compiled config'))
+    # login names come from the same config.xml parse as the descriptions; without them (config.xml unreadable)
+    # the checks fail closed and the page disables copying (2026.11.25g review)
+    names = None if snap.get('config_error') else report.users(snap['config'])
+    out = report.finish(panels, allow, head, report.descriptions(snap['config']), report.raw_values(snap['config']),
+                        names)
+    out.update({'generated': snap['generated'], 'cached': snap['cached'],
+                'elapsed_ms': round((time.monotonic() - t0) * 1000, 1)})
+    out['mode'] = mode
+    return out
+
+
+if __name__ == '__main__':
+    print(json.dumps(main('diagnostics' if sys.argv[1:2] == ['diagnostics'] else 'compiled')))

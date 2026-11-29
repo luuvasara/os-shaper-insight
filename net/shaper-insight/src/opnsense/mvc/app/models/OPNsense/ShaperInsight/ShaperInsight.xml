@@ -1,6 +1,6 @@
 <model>
     <mount>//OPNsense/ShaperInsight</mount>
-    <version>0.8.0</version>
+    <version>0.8.1</version>
     <description>Shaper Insight: page preferences, link choices and device priorities</description>
     <items>
         <general>
@@ -47,6 +47,12 @@
                     <v60 value="60">60 s</v60>
                 </OptionValues>
             </hosts_interval>
+            <!-- priorities: keep the DSCP marks that arrive from the internet instead of clearing them
+                 (rules 2000-2009); off by default, so strangers' marks cannot pick a CAKE tin (prio.py) -->
+            <trust_incoming_dscp type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </trust_incoming_dscp>
         </general>
         <bufferbloat>
             <!-- the load and the latency targets of the bufferbloat test; every default is a third

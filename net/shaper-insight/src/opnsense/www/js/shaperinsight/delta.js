@@ -126,6 +126,25 @@
                 });
             });
         }
+        /* exact per-host CAKE counts (per-host variant, 2026.11.25a): the window totals come whole with every
+           answer; the per-row drop and mark series of the hosts with the most drops are joined by name. Another
+           set of such hosts means the rest ('') holds other rows than before: the page asks for everything. */
+        if (d.cake_hosts && d.cake_hosts.pipes) {
+            const oc = (old.cake_hosts || {}).pipes || {};
+            out.cake_hosts = Object.assign({}, d.cake_hosts, {pipes: {}});
+            for (const p of Object.keys(d.cake_hosts.pipes)) {
+                const e = d.cake_hosts.pipes[p];
+                const prev = {};
+                ((oc[p] || {}).series || []).forEach(function (h) { prev[h[0]] = h; });
+                const names = (e.series || []).map(function (h) { return h[0]; }).sort().join(' ');
+                if (e.series && names !== Object.keys(prev).sort().join(' ')) {
+                    return null;
+                }
+                out.cake_hosts.pipes[p] = Object.assign({}, e, e.series ? {series: e.series.map(function (h) {
+                    return [h[0], join(prev[h[0]][1], h[1], idx, drop), join(prev[h[0]][2], h[2], idx, drop)];
+                })} : {});
+            }
+        }
         return out;
     }
 

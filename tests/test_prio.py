@@ -61,6 +61,19 @@ class PrioTest(unittest.TestCase):
         self.assertEqual(prio.resolve('10.0.0.0/24', {}), ['10.0.0.0/24'])
         self.assertEqual(prio.resolve('aa:bb:cc:dd:ee:99', macs), [])
 
+    def test_incoming_marks_cleared_by_default(self):
+        rules, _ = prio.build_rules(self.root, [{'class': 'interactive'}])
+        clear = [r for r in rules if 2000 <= int(r[0]) <= 2009]
+        self.assertEqual(clear, [['2000', 'setdscp', 'be', 'ip', 'from', 'any', 'to', 'any', 'in', 'via', 'igb0']])
+
+    def test_trust_incoming_keeps_marks(self):
+        root = ET.fromstring(CFG.replace('<ShaperInsight>',
+                                         '<ShaperInsight><general><trust_incoming_dscp>1</trust_incoming_dscp></general>'))
+        rules, _ = prio.build_rules(root, [{'class': 'interactive'}])
+        self.assertEqual([r for r in rules if 2000 <= int(r[0]) <= 2009], [])
+        # the priority marks themselves are still there
+        self.assertTrue(any(r[1:3] == ['setdscp', 'af41'] for r in rules))
+
 
 class SharesTest(unittest.TestCase):
     """ a MAC with several addresses in use gets several CAKE shares (claim host-isolation-per-address) """

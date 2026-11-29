@@ -477,6 +477,40 @@ window.SA = (function () {
         });
     }
 
+    /* opts.reserve = n (sharing page, 2026.11.23c): the table keeps room for n rows (the tallest row seen
+       times n, plus the header, at most its scroll box), so a refresh with fewer rows does not move what
+       is below it */
+    function reserveRows(node) {
+        const n = node._saRows;
+        if (!n) {
+            return;
+        }
+        let rh = node._saRowH || 0;
+        node.querySelectorAll('.tabulator-row').forEach(function (r) { rh = Math.max(rh, r.offsetHeight); });
+        node._saRowH = rh;
+        const head = node.querySelector('.tabulator-header');
+        let want = (head ? head.offsetHeight : 0) + rh * n + 2;
+        const cap = parseFloat(getComputedStyle(node).maxHeight);
+        if (cap > 0) {
+            want = Math.min(want, cap);
+        }
+        if (rh && want > (parseFloat(node.style.minHeight) || 0)) {
+            node.style.minHeight = want + 'px';
+        }
+    }
+
+    /* steady layout: row k of a table is never lower than the tallest row k drawn since the page opened (a
+       counter that grew a digit wrapped its cell at 390 px, and the rows under it moved inside the table) */
+    function holdRows(node) {
+        const mins = node._saRowMins = node._saRowMins || [];
+        node.querySelectorAll('.tabulator-table > .tabulator-row').forEach(function (r, k) {
+            r.style.minHeight = '';
+            const h = r.offsetHeight;
+            if (h > (mins[k] || 0)) { mins[k] = h; }
+            r.style.minHeight = mins[k] + 'px';
+        });
+    }
+
     function table(el, columns, rows, opts) {
         opts = opts || {};
         const node = el && el.jquery ? el[0] : (typeof el === 'string' ? document.querySelector(el) : el);
@@ -490,16 +524,45 @@ window.SA = (function () {
         const virtual = !!opts.scroll && rows.length > 100;
         if (have && have.element === node && have._saVirtual !== virtual) {
             tableSorts[id] = have.getSorters().map(function (s) { return {column: s.field, dir: s.dir}; });
+            if (ST.steady) { ST.hold(node); }
             have.destroy();
             delete tables[id];
             have = null;
         }
+        if (opts.reserve) {
+            if (node._saRows !== opts.reserve) {
+                node.style.minHeight = '';      /* another reservation (the user listed every host, or not) */
+            }
+            node._saRows = opts.reserve;
+            node.classList.add('sa-reserved');
+            node._saReserve = function () { reserveRows(node); };
+        }
         if (have && have.element === node) {
-            have.replaceData(rows);
+            /* steady layout (2026.11.24b, the status page polls every 5 s): the same rows are not drawn again
+               (a redraw re-creates every cell, and the chips added after it made rows 5 px taller for a moment:
+               a layout shift each poll), and the table keeps its height while new rows replace the old
+               (Tabulator empties the table first; the browser then anchored the scroll below it and the view
+               jumped by the table's height, 1,616 px at 1400 px wide) */
+            if (ST.steady) {
+                let key = null;
+                try { key = JSON.stringify(rows); } catch (e) { key = null; }
+                if (key !== null && key === node._saRowsKey) {
+                    return have;
+                }
+                node._saRowsKey = key;
+                ST.hold(node);
+            }
+            const done = have.replaceData(rows);
+            if (opts.reserve && done && done.then) {
+                done.then(function () { reserveRows(node); });
+            }
             return have;
         }
         const sort = tableSorts[id] || (opts.sort ? [{column: opts.sort[0], dir: opts.sort[1]}] : []);
         const tree = !!opts.tree || rows.some(function (r) { return r._children && r._children.length; });
+        if (ST.steady) {
+            try { node._saRowsKey = JSON.stringify(rows); } catch (e) { node._saRowsKey = null; }
+        }
         const t = new Tabulator(node, {
             /* the columns share the container's width and their text wraps (words whole), so no table is
                wider than the page (1.0.h sized tables to their longest verdict); text columns get twice the share of numbers */
@@ -523,7 +586,13 @@ window.SA = (function () {
             keyboardSort(t);
             fixScrollFocus(node);
         });
-        t.on('renderComplete', function () { fixScrollFocus(node); });
+        t.on('renderComplete', function () {
+            fixScrollFocus(node);
+            reserveRows(node);
+            /* chips and tooltips in the new cells now, before the frame is drawn, not 150 ms later from the
+               page's MutationObserver (the chip's 24 px target made the row taller after it was drawn) */
+            if (ST.steady) { autoTerms(node); tooltips(node); if (!t._saVirtual) { holdRows(node); } }
+        });
         t.on('dataSorted', function (sorters) {
             tableSorts[id] = sorters.map(function (s) { return {column: s.field, dir: s.dir}; });
         });
@@ -717,6 +786,145 @@ window.SA = (function () {
         }
     }
 
-    return {esc, words, chip, autoTerms, table, swatch, ref, tooltips, badge, why, rate, num, ms, sig, poll, get, loadGlossary, cssVar, labelCells, countdown, unescapeApi,
-        termDialog, termBlocks, claimDialog, whys, CLS, ICON, WORD};
+    const ST = {};
+    /* ------------------------------------------------------------------ steady layout (2026.11.23c, in common.js since 2026.11.24b) */
+    /*
+     * A refresh (every 10 s) must never move the page. Measured with 2026.11.23a
+     * on a busy firewall: the L2 summary went 481 -> 434 px and back as its sentences
+     * changed, and the page under it moved 25-50 px each poll. Every part a poll rewrites uses one of:
+     *  - ST.fix(el, html, [lines, phoneLines]): a text block with a fixed number of lines. A shorter text
+     *    keeps the room; a longer one ends in "…" with a "Show all" button (the whole text stays in the page,
+     *    so screen readers read it, and the tooltip shows it). Ex.: the pipe's state line is 2 lines, 5 on a phone.
+     *  - ST.set(el, html): replaces the content only when it changed (no node is re-created for the same
+     *    text, so focus and the browser's scroll anchor survive) and holds the height.
+     *  - ST.hold(el): the element never gets shorter while the view is open: its min-height follows the
+     *    tallest it has been. Released when the width changes, the view is rebuilt, or the user clicks
+     *    (a change the user asked for may move the page; the browser does not count it as a shift).
+     *  - reservations: lists, legends, tables and the per-host graphs keep room for the rows they can hold
+     *    (the coloured hosts are at most "Hosts drawn", 8), so a host coming or going resizes nothing.
+     * window.SA_STEADY = false, set before the page loads, turns all of it off (the sharing page then behaves as
+     * 2026.11.23b, the status page as 2026.11.24a): tools/shots/no-jump.js uses it as the negative control.
+     * Used by the sharing page (as SAsh.fix etc.) and, since 2026.11.24b, the status page and SA.table.
+     */
+    ST.steady = window.SA_STEADY !== false;
+    document.documentElement.classList.toggle('sa-steady', ST.steady);
+    const held = new Set();
+    function ratchet(el) {
+        if (!el.isConnected) { held.delete(el); if (ro) { ro.unobserve(el); } return; }
+        const h = el.getBoundingClientRect().height;
+        if (h > (el._saMin || 0) + 0.01) { el._saMin = h; el.style.minHeight = h + 'px'; }
+    }
+    /* a size change is seen after layout and before paint, so a part that shrank is held before the frame
+       is drawn and nothing below it moves */
+    const ro = ST.steady && window.ResizeObserver ? new ResizeObserver(function (es) { es.forEach(function (e) { ratchet(e.target); }); }) : null;
+    ST.hold = function (el) {
+        if (!ST.steady || !el) { return; }
+        if (!held.has(el)) { held.add(el); if (ro) { ro.observe(el); } }
+        ratchet(el);
+    };
+    ST.release = function () {
+        document.querySelectorAll('.sa-grid').forEach(function (n) {
+            n._saRowMins = null;
+            n.querySelectorAll('.tabulator-row').forEach(function (r) { r.style.minHeight = ''; });
+        });
+        held.forEach(function (el) { el._saMin = 0; el.style.minHeight = ''; });
+        held.forEach(ratchet);
+        document.querySelectorAll('.sa-reserved').forEach(function (el) { if (el._saReserve) { el._saReserve(); } });
+    };
+    ST.set = function (el, html) {
+        if (!el) { return; }
+        if (!ST.steady) { el.innerHTML = html; return; }
+        if (el._saHtml !== html) { el.innerHTML = html; el._saHtml = html; }
+        ST.hold(el);
+    };
+    function bgOf(el) {
+        for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
+            const c = getComputedStyle(e).backgroundColor;
+            if (c && c !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(c)) { return c; }
+        }
+        return getComputedStyle(document.body).backgroundColor || '#fff';
+    }
+    function clampCheck(el) {
+        const t = el.firstElementChild, b = t.nextElementSibling;
+        if (el.classList.contains('sa-open')) { b.hidden = false; ST.hold(el); return; }
+        const cut = t.scrollHeight > t.clientHeight + 1;
+        b.hidden = !cut;
+        if (cut) { b.style.background = bgOf(el); el.title = t.textContent.replace(/\s+/g, ' ').trim(); } else if (el.title) { el.removeAttribute('title'); }
+    }
+    ST.fix = function (el, html, lines, isText) {
+        if (!el) { return; }
+        if (!ST.steady) { if (isText) { el.textContent = html; } else { el.innerHTML = html; } return; }
+        if (!el._saFix) {
+            el._saFix = true;
+            el.classList.add('sa-fix');
+            el.style.setProperty('--sa-lines', lines[0]);
+            el.style.setProperty('--sa-lines-phone', lines[1] || lines[0]);
+            el.innerHTML = '<span class="sa-fix-t"></span><button type="button" class="btn btn-link btn-xs sa-more" aria-expanded="false" hidden>Show all</button>';
+        }
+        const t = el.firstElementChild;
+        if (isText) { if (t.textContent !== html) { t.textContent = html; } } else if (t._saHtml !== html) { t.innerHTML = html; t._saHtml = html; }
+        clampCheck(el);
+    };
+    ST.fixText = function (el, text, lines) { ST.fix(el, text, lines, true); };
+    /* a wrapping row of items (legend entries, shortcut buttons), each at most maxPx wide: keep the room
+       the worst case needs (slots items per line as few as fit), so a new name or button never adds a line */
+    ST.reserveWrap = function (el, slots, maxPx) {
+        if (!ST.steady || !el) { return; }
+        el.classList.add('sa-reserved');
+        el._saReserve = function () {
+            const cs = getComputedStyle(el);
+            const gx = parseFloat(cs.columnGap) || 0, gy = parseFloat(cs.rowGap) || 0;
+            const W = el.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+            const max = typeof maxPx === 'function' ? maxPx(el) : maxPx;
+            let ih = 0;
+            Array.prototype.forEach.call(el.children, function (c) { ih = Math.max(ih, c.getBoundingClientRect().height); });
+            ih = Math.max(ih, el._saItemH || 0);
+            el._saItemH = ih;
+            if (!W || !ih) { return; }
+            const per = Math.max(1, Math.floor((W + gx) / (max + gx)));
+            const rows = Math.ceil(slots / per);
+            const want = rows * ih + (rows - 1) * gy + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+            if (want > (parseFloat(el.style.minHeight) || 0)) { el.style.minHeight = want + 'px'; }
+        };
+        el._saReserve();
+    };
+    /* a list of rows of one height (the top lists): room for n rows */
+    ST.reserveRows = function (el, n) {
+        if (!ST.steady || !el) { return; }
+        el.style.setProperty('--sa-rows', n);
+        el.classList.add('sa-rows');
+    };
+    if (ST.steady) {
+        /* "Show all" on a cut text; the user's own change may move the page */
+        document.addEventListener('click', function (e) {
+            const b = e.target.closest && e.target.closest('.sa-fix > .sa-more');
+            if (!b) { return; }
+            const el = b.parentNode, open = !el.classList.contains('sa-open');
+            el.classList.toggle('sa-open', open);
+            b.setAttribute('aria-expanded', String(open));
+            b.textContent = open ? 'Show less' : 'Show all';
+            if (!open) { held.delete(el); if (ro) { ro.unobserve(el); } el._saMin = 0; el.style.minHeight = ''; }
+            clampCheck(el);
+        });
+        /* a click, a choice or typing is the user's: what it changes may resize parts, so the holds let go
+           (within the 500 ms the browser excludes from layout shift after input) */
+        const letGo = function (e) {
+            if (!e.target.closest || !e.target.closest('.sa-page, .sa-section') || (e.target.closest('.sa-more'))) { return; }
+            setTimeout(ST.release, 50); setTimeout(ST.release, 350);
+        };
+        ['click', 'change', 'input', 'keydown'].forEach(function (k) { document.addEventListener(k, letGo); });
+        let lastW = window.innerWidth, rt = null;
+        window.addEventListener('resize', function () {
+            if (window.innerWidth === lastW) { return; }
+            lastW = window.innerWidth;
+            clearTimeout(rt);
+            rt = setTimeout(function () {
+                document.querySelectorAll('.sa-reserved').forEach(function (el) { el.style.minHeight = ''; el._saItemH = 0; });
+                ST.release();
+            }, 150);
+        });
+    }
+
+    return Object.assign({esc, words, chip, autoTerms, table, swatch, ref, tooltips, badge, why, rate, num, ms, sig, poll, get, loadGlossary, cssVar, labelCells, countdown, unescapeApi,
+        termDialog, termBlocks, claimDialog, whys, CLS, ICON, WORD}, ST);
 })();

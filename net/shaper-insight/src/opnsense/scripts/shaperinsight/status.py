@@ -104,6 +104,21 @@ if __name__ == '__main__':
     result['config_error'] = snap.get('config_error', '')
     result['errors'] = [e for e in (snap['kernel']['raw'].get('dnctl_error'),
                                     snap['kernel']['raw'].get('ipfw_error')) if e]
+    # which CAKE is installed (upstream os-cake or the per-host variant) and whether its exact per-host
+    # counters are in use; no addresses, so the read-only status role may see it
+    cv = snap.get('cake_variant') or {}
+    result['cake_variant'] = cv.get('variant', 'none')
+    result['host_stats'] = cv.get('host_stats', 'absent')
+    result['host_stats_info'] = cv
+    if mode != 'summary':
+        # "Module and timing": every value with the command or file it was read from (2026.11.25c)
+        from lib.specs import module_rows
+        try:
+            result['module_rows'] = module_rows(result, (snap.get('specs') or {}).get('data'))
+        except Exception as exc:    # noqa: BLE001 - the rows must never break the status answer
+            result['module_rows'] = [{'item': 'Module and timing', 'badges': [['warn', 'unknown']],
+                                      'text': 'could not build these rows: %s' % exc, 'source': 'status.py',
+                                      'claim': '', 'links': []}]
     if mode == 'summary':
         result = {
             'summary': result['summary'], 'module': {k: result['module'][k] for k in ('installed', 'loaded', 'usable')},
@@ -111,6 +126,7 @@ if __name__ == '__main__':
                                          'bandwidth_kernel')} for p in result['pipes']],
             'generated': result['generated'],
             'apply': apply_countdown(),
+            'cake_variant': result['cake_variant'], 'host_stats': result['host_stats'],
         }
     else:
         result['rates'] = rates(snap)

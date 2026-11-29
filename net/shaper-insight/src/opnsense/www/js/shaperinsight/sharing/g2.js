@@ -95,7 +95,12 @@
             if (P.na && !st.q && st.page === pages - 1) {
                 out.push({kind: 'host', na: true, label: 'not attributed', title: 'not attributed to a host', sub: SA.rate(P.na[P.iNow] || 0), v: P.na});
             }
-            return {rows: out, total: hs.length, pages: pages, cov: cov};
+            /* steady (2026.11.23c): room for as many host rows as the page can hold for this pipe ("Hosts drawn"
+               coloured hosts + the rest, or every stored host up to a page of 25) + not attributed, the most
+               seen so far at least, so a host coming or going never changes the graph's height */
+            const shown = out.filter(function (r) { return r.kind === 'host'; }).length;
+            st.most = Math.max(st.most || 0, Math.min(PAGE, Math.max((SH.shown || 8) + 1, hs.length)) + (P.na ? 1 : 0), shown);
+            return {rows: out, total: hs.length, pages: pages, cov: cov, spare: SH.steady ? st.most - shown : 0};
         }
 
         function svg(tag, attrs, parent) {
@@ -189,6 +194,7 @@
                 r.vals = vals;
                 y += RH + GAP;
             });
+            y += R.spare * (RH + GAP);
             root.setAttribute('height', y + 4);
             root.setAttribute('aria-label', P.title + ': horizon rows, ' + R.rows.filter(function (r) { return r.kind === 'host'; }).length +
                 ' host rows on one time axis. ' + SH.verdict(M, P).history);
@@ -227,16 +233,19 @@
             }
             box.replaceChildren(root);
             showSel();
-            el.querySelector('.sa-hz-key').innerHTML = 'Each row folds its values into 3 bands of one size, darker = more: ' +
+            SH.set(el.querySelector('.sa-hz-key'), 'Each row folds its values into 3 bands of one size, darker = more: ' +
                 ramp.map(function (c) { return '<span class="sa-swatch" style="background:' + c + '" aria-hidden="true"></span>'; }).join('') +
-                ' (share of the cap; drops per second in orange). The band size is printed at the right end, so a small host keeps its shape.';
-            el.querySelector('.sa-hz-find').hidden = R.total <= 8 && !st.q;
+                ' (share of the cap; drops per second in orange). The band size is printed at the right end, so a small host keeps its shape.');
+            /* steady: the search is there whenever this pipe can have more than 8 host rows, not only while it has */
+            el.querySelector('.sa-hz-find').hidden = SH.steady ? (!P.all && (SH.shown || 8) + 1 <= 8 && !st.q) : (R.total <= 8 && !st.q);
             el.querySelector('.sa-hz-count').textContent = st.q ? R.total + ' hosts match' : '';
             const pager = el.querySelector('.sa-pager');
-            pager.innerHTML = R.pages > 1 ? '<button type="button" class="btn btn-default btn-sm" data-p="-1"' + (st.page === 0 ? ' disabled' : '') + '>Previous</button> ' +
+            /* steady: with every host stored the pager line is always there (one page: both buttons off) */
+            SH.set(pager, R.pages > 1 || (SH.steady && P.all) ? '<button type="button" class="btn btn-default btn-sm" data-p="-1"' + (st.page === 0 ? ' disabled' : '') + '>Previous</button> ' +
                 '<span>Hosts ' + (st.page * PAGE + 1) + '–' + Math.min(R.total, (st.page + 1) * PAGE) + ' of ' + SH.num(R.total) + ', busiest first</span> ' +
-                '<button type="button" class="btn btn-default btn-sm" data-p="1"' + (st.page >= R.pages - 1 ? ' disabled' : '') + '>Next</button>' : '';
-            el.querySelector('.sa-hz-cov').textContent = R.cov.text + (R.cov.mode === 'top' ? ' The rows show what was stored.' : '');
+                '<button type="button" class="btn btn-default btn-sm" data-p="1"' + (st.page >= R.pages - 1 ? ' disabled' : '') + '>Next</button>' : '');
+            SH.fixText(el.querySelector('.sa-hz-cov'), R.cov.text + (R.cov.mode === 'top' ? ' The rows show what was stored.' : ''), [2, 4]);
+            SH.hold(el);
         }
         function showSel() {
             if (!geo) { return; }

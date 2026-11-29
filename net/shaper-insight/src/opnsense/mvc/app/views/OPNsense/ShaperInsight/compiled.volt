@@ -30,13 +30,20 @@
 'use strict';
 $(document).ready(function () {
     let data = null;
+    /* one view, two pages (2026.11.25c): the compiled configuration, and Diagnostics, the full issue report */
+    const DIAG = '{{ siMode|default("compiled") }}' === 'diagnostics';
 
     function redacted() {
         return $('#sa-redact').is(':checked');
     }
 
+    /* 2026.11.25e: private addresses are hidden by default too; the second checkbox keeps them */
+    function keepPrivate() {
+        return $('#sa-keep-private').is(':checked');
+    }
+
     function panelText(p) {
-        return redacted() ? p.redacted : p.text;
+        return redacted() ? (keepPrivate() ? p.redacted_keep : p.redacted) : p.text;
     }
 
     function render() {
@@ -45,11 +52,15 @@ $(document).ready(function () {
                 '{{ lang._("Could not read the compiled configuration (configd did not answer). Try again in a moment.") }}</div>');
             return;
         }
-        const r = data.redactions;
-        const hidden = r.v4 + r.v6 + r.mac + r.duid + r.host + (r.descr || 0);
+        const r = (keepPrivate() ? data.redactions_keep : data.redactions) || {};
+        const urls = (r.url || 0) + (r.cred || 0);
+        const lan = (r.lan4 || 0) + (r.lan6 || 0);
+        const hidden = r.v4 + r.v6 + lan + r.mac + r.duid + r.host + (r.descr || 0) + urls + (r.user || 0) + (r.email || 0) + (r.secret || 0);
+        $('#sa-keep-private').prop('disabled', !redacted());
         $('#sa-redact-info').text(redacted() ?
-            ('{{ lang._("Hidden") }}: ' + hidden + ' (' + r.v4 + ' public IPv4, ' + r.v6 + ' public IPv6, ' + (r.mac + r.duid) +
-             ' MAC/DUID, ' + r.host + ' host names, ' + (r.descr || 0) + ' {{ lang._("descriptions and comments, which can name people or places") }}). ' + r.private_kept + ' {{ lang._("private addresses kept, because they identify nobody and help others debug.") }}') :
+            ('{{ lang._("Hidden") }}: ' + hidden + ' (' + r.v4 + ' public IPv4, ' + r.v6 + ' public IPv6, ' + lan + ' {{ lang._("private addresses") }}, ' + (r.mac + r.duid) +
+             ' MAC/DUID, ' + r.host + ' host names, ' + urls + ' {{ lang._("URL paths, queries or logins") }}, ' + (r.user || 0) + ' {{ lang._("login names") }}, ' + (r.email || 0) + ' {{ lang._("email addresses") }}, ' + (r.secret || 0) + ' {{ lang._("password, token or key values") }}, ' + (r.descr || 0) + ' {{ lang._("descriptions and comments, which can name people or places; descriptions of only digits are kept") }}). ' +
+             (keepPrivate() ? r.private_kept + ' {{ lang._("private addresses kept, as you chose.") }}' : '{{ lang._("Kept: 0.0.0.0, :: and loopback, which identify nothing.") }}')) :
             '{{ lang._("Showing everything, including public addresses. Turn hiding back on before you post.") }}');
         $('#sa-panels').html(data.panels.map(function (p) {
             const text = panelText(p) || '{{ lang._("(empty)") }}';
@@ -60,20 +71,35 @@ $(document).ready(function () {
                 '<i class="fa fa-clipboard" aria-hidden="true"></i> {{ lang._("Copy") }}</button></div>' +
                 '<pre tabindex="0" aria-label="' + SA.esc(p.title) + '">' + SA.esc(text) + '</pre></section>';
         }).join(''));
+        renderReport();
         document.body.setAttribute('data-sa-ready', '1');
     }
 
+    /* 2026.11.25c: one Markdown issue report built by the backend (compiled.py, lib/report.py), so the copy,
+       the download and the shown block are the same text; the redacted form when hiding is on */
     function forumPost() {
-        const v = data.panels.find(function (p) { return p.id === 'versions'; });
-        let out = 'Shaper configuration' + (redacted() ? ' (public addresses, MACs, host names and descriptions hidden)' : '') + '\n\n';
-        data.panels.forEach(function (p) {
-            if (p === v) {
-                out += panelText(p).split('\n').map(function (l) { return '- ' + l; }).join('\n') + '\n\n';
-                return;
-            }
-            out += '**' + p.title + '**\n```\n' + (panelText(p) || '(empty)') + '\n```\n\n';
-        });
-        return out;
+        return (redacted() ? (keepPrivate() ? data.report_redacted_keep : data.report_redacted) : data.report) || '';
+    }
+
+    function renderReport() {
+        const c = (keepPrivate() ? data.redaction_check_keep : data.redaction_check) || {};
+        const left = Object.keys(c.left || {});
+        $('#sa-report-check').html(redacted() ? (c.clean ?
+            SA.badge('ok', '{{ lang._("redaction check passed") }}') + ' {{ lang._("A second scan of the finished report found nothing left to hide.") }}' :
+            SA.badge('warn', '{{ lang._("redaction check") }}') + ' {{ lang._("A second scan still found") }}: ' + SA.esc(left.map(function (k) { return c.left[k] + ' ' + k; }).join(', ')) +
+            '. {{ lang._("Read the report before posting it.") }}') :
+            SA.badge('warn', '{{ lang._("not redacted") }}') + ' {{ lang._("Turn hiding on before you post.") }}');
+        /* 2026.11.25g: without the login names the redaction cannot be trusted: copying the redacted text is
+           disabled and the page says why (fail closed) */
+        const blocked = redacted() && !!c.error;
+        $('#sa-copy-forum, #sa-download, .sa-copy').prop('disabled', blocked);
+        if (blocked) {
+            $('#sa-report-check').html(SA.badge('bad', '{{ lang._("copying disabled") }}') + ' ' + SA.esc(c.error) +
+                '. {{ lang._("Ex.: reload the page once config.xml is readable again.") }}');
+        }
+        if (DIAG) {
+            $('#sa-report pre').text(blocked ? '' : forumPost());
+        }
     }
 
     function copy(text, btn) {
@@ -104,11 +130,11 @@ $(document).ready(function () {
 
     function load() {
         $('#sa-reload i').addClass('fa-spin');
-        return SA.get('/api/shaperinsight/compiled/show').then(function (d) { data = d; render(); },
+        return SA.get(DIAG ? '/api/shaperinsight/diagnostics/show' : '/api/shaperinsight/compiled/show').then(function (d) { data = d; render(); },
             function () { data = null; render(); }).finally(function () { $('#sa-reload i').removeClass('fa-spin'); });
     }
 
-    $('#sa-redact').on('change', render);
+    $('#sa-redact, #sa-keep-private').on('change', render);
     $('#sa-reload').on('click', load);
     $(document).on('click', '.sa-copy', function () {
         const id = $(this).data('id');
@@ -117,10 +143,10 @@ $(document).ready(function () {
     });
     $('#sa-copy-forum').on('click', function () { copy(forumPost(), this); });
     $('#sa-download').on('click', function () {
-        const blob = new Blob([forumPost()], {type: 'text/plain'});
+        const blob = new Blob([forumPost()], {type: 'text/markdown'});
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = 'shaper-config' + (redacted() ? '-redacted' : '') + '.txt';
+        a.download = (DIAG ? 'shaper-issue-report' : 'shaper-config') + (redacted() ? '-redacted' : '') + '.md';
         a.click();
         setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
     });
@@ -129,16 +155,34 @@ $(document).ready(function () {
 </script>
 
 <div class="content-box sa-section">
+{% if siMode|default('compiled') == 'diagnostics' %}
+    <h1 class="sr-only">{{ lang._('Shaper diagnostics') }}</h1>
+    <p class="sa-lead">{{ lang._('Everything a bug report on the shaper or CAKE needs, so nobody has to look it up in a shell: versions, file paths and packages, where the configuration comes from, runtime settings, interfaces, the system, the checks, the generated and loaded configuration, counters and recent log lines. Each line names the command or file it was read from. Ex.: paste the copied report into a GitHub issue for os-cake or Shaper Insight. Read-only: nothing here changes the firewall.') }}</p>
+{% else %}
     <h1 class="sr-only">{{ lang._('Compiled shaper configuration') }}</h1>
-    <p class="sa-lead">{{ lang._('Everything the shaper generated and what the kernel has loaded, as text you can paste into a forum post or bug report. Read-only: nothing here changes the firewall.') }}</p>
+    <p class="sa-lead">{{ lang._('Everything the shaper generated and what the kernel has loaded, as text you can paste into a forum post or bug report, headed by the versions and files it runs on. Read-only: nothing here changes the firewall.') }}
+        {{ lang._('Full issue report (runtime settings, interfaces, system, checks, logs):') }} <a href="/ui/shaperinsight/diagnostics">{{ lang._('Diagnostics') }}</a>.</p>
+{% endif %}
     <div class="sa-toolbar">
         <div class="checkbox" style="margin:0">
-            <label for="sa-redact"><input type="checkbox" id="sa-redact" checked> {{ lang._('Hide public addresses, MAC addresses, host names and descriptions') }}</label>
+            <label for="sa-redact"><input type="checkbox" id="sa-redact" checked> {{ lang._('Hide addresses, MAC addresses, host names and descriptions') }}</label>
         </div>
-        <button type="button" id="sa-copy-forum" class="btn btn-primary btn-sm"><i class="fa fa-clipboard" aria-hidden="true"></i> {{ lang._('Copy all as forum post') }}</button>
-        <button type="button" id="sa-download" class="btn btn-default btn-sm"><i class="fa fa-download" aria-hidden="true"></i> {{ lang._('Download .txt') }}</button>
+        <div class="checkbox" style="margin:0">
+            <label for="sa-keep-private"><input type="checkbox" id="sa-keep-private"> {{ lang._('Keep private addresses (RFC 1918 / ULA)') }}</label>
+            <span class="sa-meta">{{ lang._('Off by default: they show the inside of your network. Ex.: keep them when a rule should match 192.168.1.20 and does not.') }}</span>
+        </div>
+        <p class="sa-meta" id="sa-read-first" style="flex-basis:100%;margin:0"><i class="fa fa-eye" aria-hidden="true"></i> {{ lang._('Check the report before posting: hiding is automatic but cannot know every secret format.') }}</p>
+        <button type="button" id="sa-copy-forum" class="btn btn-primary btn-sm"><i class="fa fa-clipboard" aria-hidden="true"></i> {% if siMode|default('compiled') == 'diagnostics' %}{{ lang._('Copy issue report (Markdown)') }}{% else %}{{ lang._('Copy all as forum post (Markdown)') }}{% endif %}</button>
+        <button type="button" id="sa-download" class="btn btn-default btn-sm"><i class="fa fa-download" aria-hidden="true"></i> {{ lang._('Download .md') }}</button>
         <button type="button" id="sa-reload" class="btn btn-default btn-sm"><i class="fa fa-refresh" aria-hidden="true"></i> {{ lang._('Read again') }}</button>
     </div>
     <p id="sa-redact-info" class="sa-meta" aria-live="polite"></p>
+    <p id="sa-report-check" class="sa-meta"></p>
+{% if siMode|default('compiled') == 'diagnostics' %}
+    <details id="sa-report">
+        <summary>{{ lang._('Show the issue report (exactly what the copy button copies)') }}</summary>
+        <pre tabindex="0" aria-label="{{ lang._('Issue report') }}"></pre>
+    </details>
+{% endif %}
 </div>
 <div id="sa-panels"><div class="content-box sa-section"><i class="fa fa-spinner fa-pulse" aria-hidden="true"></i> {{ lang._('Reading the configuration...') }}</div></div>

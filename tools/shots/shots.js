@@ -37,7 +37,7 @@ const VIEWPORTS = [{ width: 1920, height: 1080 }, { width: 390, height: 844 }];
   const [base, out, tag, ...paths] = process.argv.slice(2);
   const pages = paths.length ? paths : ['/ui/core/dashboard', '/ui/shaperinsight/', '/ui/shaperinsight/compiled', '/ui/shaperinsight/wizard'];
   fs.mkdirSync(out, { recursive: true });
-  const browser = await chromium.launch({ channel: 'chrome', args: ['--ignore-certificate-errors'] });
+  const browser = await chromium.launch({ ...(fs.existsSync('/opt/google/chrome/chrome') ? { channel: 'chrome' } : {}), args: ['--ignore-certificate-errors'] });
   const report = { tag, when: new Date().toISOString(), pages: [] };
   for (const vp of VIEWPORTS) {
     const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: vp });

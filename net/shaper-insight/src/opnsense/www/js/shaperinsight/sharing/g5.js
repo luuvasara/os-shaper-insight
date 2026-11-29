@@ -27,7 +27,8 @@
 /*
  * G5 Time grid: rows are the pipe's state, its classes and its hosts; columns are time buckets. Darker =
  * a bigger share of the cap (log scale); hatched state cells = limiting; a red outline = drops in that
- * class and bucket (only class rows: CAKE counts drops per class, not per host). "When was the line full,
+ * class and bucket (class rows; upstream CAKE counts drops per class, not per host). With the per-host
+ * variant of CAKE (2026.11.25a) host rows get the outline too, from the host's exact drops. "When was the line full,
  * and who was on it?" Uses chartjs-chart-matrix as core ships it (/ui/js/chartjs-plugin-matrix.min.js),
  * loaded only while this graph is on screen. Hosts: every stored host, or the busiest per sample + the
  * rest (said under the grid); 25 host rows a page.
@@ -93,15 +94,24 @@
                     pages = Math.max(1, Math.ceil(total / PAGE));
                     st.page = Math.max(0, Math.min(st.page, pages - 1));
                     hs.slice(st.page * PAGE, (st.page + 1) * PAGE).forEach(function (x) {
+                        /* per-host variant of CAKE: the host's own exact drops outline its cells, as the class rows' do */
+                        const ex = P.exact && P.exact.series[x.h.ip] ? P.exact.series[x.h.ip].d : null;
                         rows.push({label: SH.cut(x.h.ip === '' ? 'other hosts (summed)' : SH.hostName(x.h.ip), SH.phone() ? 14 : 24), kind: 'host',
-                            title: x.h.ip === '' ? 'other hosts, summed' : SH.hostTitle(x.h.ip), v: x.h.series});
+                            title: x.h.ip === '' ? 'other hosts, summed' : SH.hostTitle(x.h.ip), v: x.h.series, d: ex});
                     });
                     if (P.na && st.page === pages - 1) { rows.push({label: 'not attributed', kind: 'na', v: P.na}); }
                 }
+                /* steady (2026.11.23c): blank rows at the bottom up to the most this pipe can show ("Hosts drawn"
+                   + the rest, or every stored host up to a page of 25, + not attributed), so the grid's canvas
+                   keeps one height while hosts come and go */
+                const hostRows = rows.filter(function (r) { return r.kind === 'host' || r.kind === 'na'; }).length;
+                st.most = Math.max(st.most || 0, Math.min(PAGE, Math.max((SH.shown || 8) + 1, total)) + (P.na ? 1 : 0), hostRows);
+                for (let k = hostRows; SH.steady && k < st.most; k++) { rows.push({label: '', kind: 'pad', pad: k}); }
                 const seen = {};
                 rows.forEach(function (r) { let l = r.label; while (seen[l]) { l += ' '; } seen[l] = 1; r.key = l; });
                 const cells = [];
                 rows.forEach(function (r) {
+                    if (r.kind === 'pad') { return; }
                     for (let c = 0; c < B.cols; c++) {
                         const a = c * bs, b = Math.min(P.N, a + bs);
                         if (r.kind === 'state') {
@@ -116,10 +126,11 @@
                 const base = th.dark ? '#8fbcf2' : '#1f5fa8';
                 const alpha = function (v) { return v <= 0.001 ? 0 : Math.min(1, (Math.log10(v) + 3) / 3); };
                 const limPat = SH.limitHatch();
-                el.querySelector('.sa-g5-leg').innerHTML = '<li><span class="sa-swatch" style="background:' + rgba(base, 0.27) + '" aria-hidden="true"></span>1 % of cap</li>' +
+                SH.set(el.querySelector('.sa-g5-leg'), '<li><span class="sa-swatch" style="background:' + rgba(base, 0.27) + '" aria-hidden="true"></span>1 % of cap</li>' +
                     '<li><span class="sa-swatch" style="background:' + rgba(base, 0.6) + '" aria-hidden="true"></span>10 %</li><li><span class="sa-swatch" style="background:' + base +
                     '" aria-hidden="true"></span>100 %</li><li><span class="sa-swatch sa-sw-limit" aria-hidden="true"></span>limiting (state row)</li>' +
-                    '<li><span class="sa-swatch" style="border:2px solid ' + th.drop + ';background:transparent" aria-hidden="true"></span>drops in that class</li>';
+                    '<li><span class="sa-swatch" style="border:2px solid ' + th.drop + ';background:transparent" aria-hidden="true"></span>' +
+                    (P.exact ? 'drops in that class or by that host (exact)' : 'drops in that class') + '</li>');
                 const RH = SH.phone() ? 22 : 22;
                 el.querySelector('.sa-g5-box').style.height = (rows.length * RH + 50) + 'px';
                 const every = (function () {
@@ -143,7 +154,7 @@
                         const d = c.raw;
                         if (d.r.kind === 'state') { return d.lim ? '▲ limiting in ' + d.lim + ' of ' + (d.b - d.a) + ' steps' : 'not limiting · peak ' + SH.pct(d.near) + ' of cap'; }
                         const out = ['avg ' + SA.rate(d.v * P.cap) + ' · ' + SH.pct(d.v) + ' of cap'];
-                        if (d.dr > 0.05) { out.push('drops ' + SH.num(d.dr) + '/s in this class'); }
+                        if (d.dr > 0.05) { out.push('drops ' + SH.num(d.dr) + '/s ' + (d.r.kind === 'host' ? 'from this host (exact CAKE count)' : 'in this class')); }
                         return out;
                     }}}},
                     scales: {x: {type: 'linear', min: -0.5, max: B.cols - 0.5, offset: false, grid: {display: false},
@@ -161,12 +172,14 @@
                         y: {type: 'category', labels: rows.map(function (r) { return r.key; }).reverse(), offset: true, grid: {display: false},
                             ticks: {color: SH.fg(), font: function (c) { const r = rows[rows.length - 1 - c.index]; return {size: SH.phone() ? 10 : 12, weight: r && r.kind !== 'host' ? '600' : '400'}; }}}}}};
                 chart = SH.chart(canvas, cfg);
-                canvas.setAttribute('aria-label', P.title + ': time grid, ' + rows.length + ' rows by ' + B.cols + ' columns of ' + SH.dur(bs * P.step) + '. ' + SH.verdict(M, P).history);
+                canvas.setAttribute('aria-label', P.title + ': time grid, ' + rows.filter(function (r) { return r.kind !== 'pad'; }).length + ' rows by ' + B.cols + ' columns of ' + SH.dur(bs * P.step) + '. ' + SH.verdict(M, P).history);
                 const pg = el.querySelector('.sa-pager');
-                pg.innerHTML = pages > 1 ? '<button type="button" class="btn btn-default btn-sm" data-p="-1"' + (st.page === 0 ? ' disabled' : '') + '>Previous</button> <span>Hosts ' +
+                /* steady: with every host stored the pager line is always there (one page: both buttons off) */
+                SH.set(pg, pages > 1 || (SH.steady && P.all) ? '<button type="button" class="btn btn-default btn-sm" data-p="-1"' + (st.page === 0 ? ' disabled' : '') + '>Previous</button> <span>Hosts ' +
                     (st.page * PAGE + 1) + '–' + Math.min(total, (st.page + 1) * PAGE) + ' of ' + SH.num(total) + ', busiest first</span> <button type="button" class="btn btn-default btn-sm" data-p="1"' +
-                    (st.page >= pages - 1 ? ' disabled' : '') + '>Next</button>' : '';
-                el.querySelector('.sa-g5-cov').textContent = 'Each column is ' + SH.dur(bs * P.step) + '. ' + cov.text + (opts.select ? ' Click or drag across the grid to pick a time.' : '');
+                    (st.page >= pages - 1 ? ' disabled' : '') + '>Next</button>' : '');
+                SH.fixText(el.querySelector('.sa-g5-cov'), 'Each column is ' + SH.dur(bs * P.step) + '. ' + cov.text + (opts.select ? ' Click or drag across the grid to pick a time.' : ''), [2, 4]);
+                SH.hold(el);
             },
             setSel: function (s) { st.sel = s; if (chart) { chart.draw(); } },
             destroy: function () { SH.destroyCharts(el); el.innerHTML = ''; }

@@ -27,7 +27,7 @@ counters untouched. The setup page's Apply and Remove are tested in the lab only
 
 | Check | Result (at 2026.11.23a unless noted) |
 |---|---|
-| `python3 -m unittest discover -s tests` | 291 tests, OK (1 skipped: the built-package mode check needs `SA_PKG`) |
+| `python3 -m unittest discover -s tests` | 445 tests at 2026.11.29a, OK (1 skipped: the built-package mode check needs `SA_PKG`) |
 | `tools/claims/build.py --check` | 26 claim ids used, 27 in `claims.json`, 0 problems |
 | ruff `--select F`, pycodestyle (E501 ignored), `php -l` (PHP 8.5), phpcs (core ruleset), shellcheck | clean (at 1.0.f); ruff F and shellcheck clean at 2026.11.23a |
 | axe-core 4 (WCAG 2.0/2.1/2.2 A+AA + best practice), every page, 1920x1080 and 390x844, light and dark | 0 violations in this plugin's markup; the remaining hits come from OPNsense core pages (menu search box, sidebar toggle size, navbar landmarks, dark footer links) |
@@ -225,6 +225,61 @@ Packages up to 1.0.k were built from a tree made under umask 0002 and installed 
 files writable by group `wheel`. 2026.11.23a is built with umask 022; `tests/test_modes.py` fails on
 a group- or world-writable file in `net/shaper-insight` (with a negative control) and, with
 `SA_PKG=<package>`, in a built package; `tools/check_modes.py` runs the same check by hand.
+
+## Insight level by cores (2026.11.23b)
+
+The Full/Light limits were absolute numbers from the 2-vCPU lab VM, so a 12-core firewall with
+18 hosts and about 5,000 pf states (2 % of one core per sample) was told to use Light. The CPU rows
+now judge a share of the whole machine (`docs/INSIGHT-LEVELS.md`). Tests: that firewall's numbers
+as a fixture (Full on 12 cores at 0.27 %, Light on 2 cores at 1.6 %, Light on 1 core at 300 ms per
+sample). Lab under load (80 extra hosts, about 4,000 states, 2 vCPU): Light, for CPU share 1.7 % and
+160 stored hosts over the 155 limit.
+
+## Refreshes never move the page (2026.11.23c, 2026.11.24b)
+
+`tools/shots/no-jump.js` loads the sharing page, the status page and the dashboard widget with
+fixtures that alternate a short and a long answer, scrolls to the middle and fails on any
+layout-shift entry or scroll change over six refreshes. Sharing page, 21 layout/graph combinations
+at 1400 and 390 px: before 0/42 pass (layout-shift sum 46.65, scroll moved up to 375 px), after
+42/42; negative control (the fix turned off with `window.SA_STEADY = false`) 0/42. The status page
+and the widget pass with 0 shifts at both widths, and fail with the fix off.
+
+## Dashboard widget with graphs (2026.11.24a)
+
+Lab with six extra hosts at their own rates and the download pushed over the cap: sparklines,
+"who uses the line" and the CAKE drops line drawn from the sampler history; each empty and error
+state (sampler off, stopped, no pipes, history error) shot at 1920 and 390 px. axe inside the
+widget: 0 violations, both widths, both themes.
+
+## Per-host CAKE counts (2026.11.25a)
+
+With a per-host build of CAKE (`net.inet.ip.dummynet.cake.host_stats`) on the lab VM, CAKE listed
+the lab hosts by their LAN-side addresses in both directions, also on the NATed upload pipe. Every
+stored step is checked: per direction and tin, the hosts plus "others" equal the tin's own delta
+for packets, bytes, drops and marks, or the step is not stored (`tests/test_cakehosts.py`, against
+a kernel model with slot takeover, retire, rebuild and reset; without the takeover subtraction and
+the sum check 4 tests fail). With upstream os-cake the pages read as before. no-jump and axe pass
+with fixtures for both variants.
+
+## Diagnostics and redaction (2026.11.25c to 2026.11.25o)
+
+The Diagnostics page and the compiled page share one redactor (`lib/redact.py`): one tokenizer
+classifies each run of text (URL, address, MAC, home path, host name, other word) once; login
+names, descriptions, email addresses and secret values (password=, token:, Authorization headers,
+--password and similar) are replaced by numbered placeholders; an independent second scan
+(`check`) looks at the finished text for anything left, and copying is disabled when the check
+cannot run. Each review round added its inputs as tests (`tests/test_specs.py`: quoted and
+escaped values, glued keys, Unicode, trailing punctuation, CIDR and IPv6 forms, and a 400-case
+fuzz of names inside hosts, URLs, paths, MACs and IPv6 addresses). On the lab VM each round
+planted log lines with made-up secrets through `logger` and checked that the report hid them and
+that the check passed.
+
+## Keep incoming marks (2026.11.29a)
+
+Lab, one Background and one Interactive priority, through the page: unticked + Apply loads rule
+02000 (`setdscp be ... in via` the WAN) with the class rules; ticked but not applied, the head
+says the saved setting differs; Apply removes 02000 and keeps the class rules, the head says
+"kept"; unticked + Apply brings 02000 back. axe: nothing in the new markup.
 
 ## Known gaps
 

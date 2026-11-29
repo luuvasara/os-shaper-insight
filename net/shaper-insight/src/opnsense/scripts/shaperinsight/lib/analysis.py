@@ -254,12 +254,15 @@ def analyse(snap):
             else:
                 findings_diff.append({'object': pipe_label(p), 'field': 'rate (shaping limit)',
                                       'intended': _fmt_rate(rate_c), 'loaded': _fmt_rate(rate_k),
-                                      'level': 'ok', 'claim': '', 'text': 'Same.'})
+                                      'level': 'ok', 'claim': '',
+                                      'text': 'Matches: the kernel limits this pipe to %s, as configured.'
+                                              % _fmt_rate(rate_k)})
             findings_diff.append({'object': pipe_label(p), 'field': 'scheduler',
                                   'intended': intended, 'loaded': loaded,
                                   'level': 'ok' if intended == loaded else 'warn',
                                   'claim': '' if intended == loaded else 'module-match',
-                                  'text': 'Same.' if intended == loaded else entry['text']})
+                                  'text': ('Matches: the kernel runs %s on this pipe, as configured.' % loaded
+                                           if intended == loaded else entry['text'])})
         elif k is not None:
             findings_diff.append({'object': pipe_label(p), 'field': 'presence',
                                   'intended': 'disabled', 'loaded': 'loaded (%s)' % loaded,
@@ -334,7 +337,9 @@ def analyse(snap):
                                   'intended': 'pipe %s / %d' % (want_pipe, want_w),
                                   'loaded': 'pipe %d / %d' % (kq['sched'], kq['weight']),
                                   'level': 'ok' if same else 'bad', 'claim': '' if same else 'apply-no-flush',
-                                  'text': 'Same.' if same else 'The kernel differs from the configuration.'})
+                                  'text': ('Matches: the kernel feeds this queue to pipe %d with weight %d, '
+                                           'as configured.' % (kq['sched'], kq['weight']) if same else
+                                           'The kernel differs from the configuration.')})
     known_q = {int(q['number']) for q in cfg['queues'] if (q.get('number') or '').isdigit()}
     for num in sorted(set(kqueues) - known_q):
         findings_diff.append({'object': 'queue %d' % num, 'field': 'presence', 'intended': 'not configured',
